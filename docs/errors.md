@@ -4,7 +4,8 @@ The CLI prints `tidegate: <CODE>: <message>`. The code is stable, so scripts and
 
 | Code | Exit | Meaning | Fix |
 |---|---|---|---|
-| `TG_USAGE` | 2 | The command or option is not one this CLI knows | Run `tidegate --help`; the message names the closest command |
+| `TG_USAGE` | 2 | The command or option is not one this CLI knows, or an argument a command needs is missing | Run `tidegate --help`; the message names the closest command or the argument to add |
+| `TG_BAD_JSON` | 2 | The JSON given to `invoke` or `correct` did not parse | Fix the JSON or the quoting; the message carries the parser error and an example |
 | `TG_NO_CONFIG` | 2 | No `tidegate.json` in the folder being deployed | Run deploy inside an agent's folder, or create `{"agents": [{"name": "triage", "run": "python agent.py"}]}` |
 | `TG_UNREACHABLE` | 1 | Nothing answered at the API address | Start one with `tidegate dev`, or point `TIDEGATE_API` at your server |
 | `TG_HTTP` | 1 | The server said no; the message carries its status and reason | Read the reason: usually a missing token, an unreachable upstream, or a project that does not exist |

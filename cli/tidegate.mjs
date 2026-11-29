@@ -674,7 +674,7 @@ async function main(argv) {
     case "trace": {
       const p = await here();
       const t = await tokenFor(p);
-      if (!rest[0]) throw new CliError("usage: tidegate trace RUN [CALL]");
+      if (!rest[0]) throw new CliError("TG_USAGE", "usage: tidegate trace RUN [CALL]", 2);
       if (rest[1]) {
         console.log(JSON.stringify(await call("GET", `/api/calls/${rest[1]}`, { token: t }), null, 1));
         return;
@@ -696,20 +696,20 @@ async function main(argv) {
       const p = await here();
       if (op === "set" && key) await call("PUT", `/api/projects/${p}/secrets/${key}`, { token: await tokenFor(p), body: await readSecret(key) });
       else if (op === "rm" && key) await call("DELETE", `/api/projects/${p}/secrets/${key}`, { token: await tokenFor(p) });
-      else throw new CliError("usage: tidegate secret set NAME | tidegate secret rm NAME");
+      else throw new CliError("TG_USAGE", "usage: tidegate secret set NAME | tidegate secret rm NAME", 2);
       console.log(op === "set" ? `Set ${key} for ${p}.` : `Removed ${key}.`);
       return;
     }
     case "invoke": {
       const wait = Number(flag("--wait") ?? 30);
       const p = await here();
-      if (!rest[0]) throw new CliError("usage: tidegate invoke AGENT [JSON]");
+      if (!rest[0]) throw new CliError("TG_USAGE", "usage: tidegate invoke AGENT [JSON]", 2);
       let input;
       if (rest[1] !== undefined) {
         try {
           input = JSON.parse(rest[1]);
         } catch (e) {
-          if (/^\s*[[{"]/.test(rest[1])) throw new CliError(`the input is not valid JSON (${e.message}): ${rest[1]}\nQuote it for your shell, e.g. tidegate invoke ${rest[0]} '{"email": "hi"}'`, 2);
+          if (/^\s*[[{"]/.test(rest[1])) throw new CliError("TG_BAD_JSON", `the input is not valid JSON (${e.message}): ${rest[1]}\nQuote it for your shell, e.g. tidegate invoke ${rest[0]} '{"email": "hi"}'`, 2);
           input = rest[1];
         }
       }
@@ -743,15 +743,15 @@ async function main(argv) {
       const note = flag("--note") ?? "";
       const outFlag = flag("--output"), outFile = flag("--file");
       const p = await here();
-      if (!rest[0]) throw new CliError(`usage: tidegate ${cmd} RUN [--note TEXT]`);
+      if (!rest[0]) throw new CliError("TG_USAGE", `usage: tidegate ${cmd} RUN [--note TEXT]`, 2);
       let output;
       if (cmd === "correct") {
         const text = outFile ? await readFile(outFile, "utf8") : outFlag;
-        if (text == null) throw new CliError("usage: tidegate correct RUN --output JSON | --file PATH");
+        if (text == null) throw new CliError("TG_USAGE", "usage: tidegate correct RUN --output JSON | --file PATH", 2);
         try {
           output = JSON.parse(text);
         } catch (e) {
-          throw new CliError(`the corrected output is not JSON: ${e.message}`);
+          throw new CliError("TG_BAD_JSON", `the corrected output is not JSON: ${e.message}`, 2);
         }
       }
       const r = await call("POST", `/api/runs/${rest[0]}/review`, { token: await tokenFor(p), body: { decision: cmd, note, output } });
@@ -767,14 +767,14 @@ async function main(argv) {
     case "replay": {
       const last = flag("--last");
       const p = await here();
-      if (!rest[1]) throw new CliError("usage: tidegate replay AGENT VERSION [--last N]");
+      if (!rest[1]) throw new CliError("TG_USAGE", "usage: tidegate replay AGENT VERSION [--last N]", 2);
       const r = await call("POST", `/api/projects/${p}/agents/${rest[0]}/replay`, { token: await tokenFor(p), body: { version: rest[1], last: last ? Number(last) : undefined } });
       console.log(`Replaying ${r.queued.length} inputs of ${rest[0]} on ${r.version}. Compare with: tidegate scorecard ${rest[0]}`);
       return;
     }
     case "promote": {
       const p = await here();
-      if (!rest[0]) throw new CliError("usage: tidegate promote VERSION");
+      if (!rest[0]) throw new CliError("TG_USAGE", "usage: tidegate promote VERSION", 2);
       const r = await call("POST", `/api/projects/${p}/rollback`, { token: await tokenFor(p), body: { version: rest[0] } });
       console.log(`Production is now ${r.production}: ${r.url}`);
       return;
@@ -783,7 +783,7 @@ async function main(argv) {
       const out = flag("--out") ?? ".";
       const p = await here();
       const t = await tokenFor(p);
-      if (!rest[0]) throw new CliError("usage: tidegate files RUN [NAME] [--out DIR]");
+      if (!rest[0]) throw new CliError("TG_USAGE", "usage: tidegate files RUN [NAME] [--out DIR]", 2);
       if (!rest[1]) {
         const r = await call("GET", `/api/runs/${rest[0]}`, { token: t });
         console.log([...r.files, ...r.input_files.map((f) => `${f} (handed in)`)].join("\n") || "This run has no files.");

@@ -15,3 +15,15 @@ test("an unknown option does too", () => {
   assert.equal(r.status, 2);
   assert.match(r.stderr, /^tidegate: TG_USAGE: /);
 });
+
+test("bad JSON for invoke exits 2 and says which code", () => {
+  const r = cli(["invoke", "a", "{bad"]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /^tidegate: TG_BAD_JSON: /);
+});
+
+test("a command missing its argument is TG_USAGE", () => {
+  const r = cli(["promote"]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /^tidegate: TG_USAGE: /);
+});
