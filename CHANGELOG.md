@@ -11,6 +11,9 @@ Added:
   the recent inputs, by the same no-worse rule, and the deploy reports
   `went right on 3 of 5 inputs that went wrong before (live 0)`. "Went right" means the replay did not fail
   and no eval failed, so a rejection is only rechecked when the agent has an eval or a judge for it.
+- Every CLI error starts with a stable code, as in `tidegate: TG_BAD_JSON: the input is not valid JSON`,
+  so scripts and agents can match on the code instead of the wording. Usage errors (`TG_USAGE`) and bad
+  JSON input (`TG_BAD_JSON`) exit 2. The codes are listed in `docs/errors.md`. Thanks @shiwng (#6).
 
 ## 0.1.1 (2026-11-27)
 
