@@ -3,7 +3,7 @@
 // work (runner), or serve the deploy tool over MCP. The API is TIDEGATE_API (default http://localhost:8787).
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -513,25 +513,31 @@ async function dev({ port = 8787, isolate = "none" } = {}) {
   const quiet = { cwd: ROOT, env: process.env, timeoutSec: 300, onOutput: () => {} };
   const schema = await sh(`${wrangler} d1 execute tidegate --local --persist-to ${quote(state)} --file worker/schema.sql`, quiet);
   if (schema.code !== 0) throw new CliError("TG_DB_FAILED", "could not create the local database (wrangler d1 execute failed)");
+  // The Worker's own log goes straight to a file: kept for debugging, and wrangler never blocks on a pipe.
+  const logFile = path.join(HOME, `dev-worker-${port}.log`);
+  const logFd = openSync(logFile, "a");
   const server = spawn("sh", ["-c", `${wrangler} dev --port ${port} --persist-to ${quote(state)} --env-file ${quote(envFile)} --var PORT:${port}`],
-    { cwd: ROOT, env: process.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
-  let serverLog = "";
-  server.stdout.on("data", (b) => (serverLog += b));
-  server.stderr.on("data", (b) => (serverLog += b));
+    { cwd: ROOT, env: process.env, stdio: ["ignore", logFd, logFd], detached: true });
+  closeSync(logFd);
+  const logTail = () => readFileSync(logFile, "utf8").slice(-2000);
   const stop = () => {
     try {
       process.kill(-server.pid, "SIGTERM");
     } catch {}
   };
-  process.on("SIGINT", () => {
-    stop();
-    process.exit(0);
-  });
+  // launchd and systemd stop a service with SIGTERM; without a handler Node exits without running "exit",
+  // and the detached wrangler keeps the port, so the next start serves from the old process.
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(sig, () => {
+      stop();
+      process.exit(0);
+    });
+  }
   process.on("exit", stop);
   const api = `http://localhost:${port}`;
   for (const until = Date.now() + 90_000; ; await new Promise((r) => setTimeout(r, 500))) {
-    if (server.exitCode != null) throw new CliError("TG_WORKER_STOPPED", `the local Worker stopped:\n${serverLog.slice(-2000)}`);
-    if (Date.now() > until) throw new CliError("TG_WORKER_TIMEOUT", `the local Worker did not start in 90 seconds:\n${serverLog.slice(-2000)}`);
+    if (server.exitCode != null) throw new CliError("TG_WORKER_STOPPED", `the local Worker stopped:\n${logTail()}`);
+    if (Date.now() > until) throw new CliError("TG_WORKER_TIMEOUT", `the local Worker did not start in 90 seconds:\n${logTail()}`);
     if (await fetch(`${api}/api/validate`, { method: "POST", body: "{}" }).then((r) => r.ok).catch(() => false)) break;
   }
   console.log(`Tidegate is running on ${api}
