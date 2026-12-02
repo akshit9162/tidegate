@@ -3,7 +3,7 @@
 All notable changes to Tidegate. Versions follow [semver](https://semver.org); while it is 0.x, a minor
 version may change the tidegate.json format, and the entry says how to update.
 
-## Unreleased
+## 0.1.2 (2026-12-02)
 
 Added:
 - `"gate": {"replay_failed": N}` also replays the last N older inputs that went wrong (the run failed or
@@ -14,6 +14,11 @@ Added:
 - Every CLI error starts with a stable code, as in `tidegate: TG_BAD_JSON: the input is not valid JSON`,
   so scripts and agents can match on the code instead of the wording. Usage errors (`TG_USAGE`) and bad
   JSON input (`TG_BAD_JSON`) exit 2. The codes are listed in `docs/errors.md`. (#6)
+
+Fixed:
+- `tidegate dev` now stops its local Worker when it gets SIGTERM (as from launchd or a process manager).
+  Before, the Worker kept the port and the next start talked to the old process. The Worker's output goes
+  to `~/.tidegate/dev-worker-<port>.log`, and a failed start prints its last lines.
 
 ## 0.1.1 (2026-11-27)
 
