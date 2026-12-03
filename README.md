@@ -24,6 +24,18 @@ Other tools run agents on events and schedules (GitHub's agents, Amp, Trigger.de
 the fact (LangSmith, Braintrust). Tidegate decides whether a change may ship.
 [How it compares](docs/comparisons.md), with sources.
 
+## Used for real
+pr-steward, an agent that answers review comments and CI failures on my open-source pull requests, has run
+on Tidegate unattended since 26 November 2026:
+
+| | |
+|---|---|
+| Runs | 571 checks for new events and 39 fix attempts, across 9 deployed versions |
+| Acted | 6 review replies posted, 1 merge of `main` pushed to resolve a conflict |
+| Held back | 7 fixes stopped by its own checks (no test that fails before and passes after), 3 conflicts left for a person |
+
+The held fixes are the point: each one went to a person instead of a pull request.
+
 Status: 0.1. It runs on your machine (`tidegate dev`) or on your own Cloudflare account. There is no hosted
 version yet.
 
@@ -52,6 +64,12 @@ tidegate deploy                # Gate passed: the original goes live again
 ```
 The gate reran the real emails you sent on both versions and compared them. Without an API key the
 example answers from a template; set one with `tidegate secret set ANTHROPIC_API_KEY` to use a model.
+
+## How it fits together
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
+  <img alt="Deploys and events reach one Cloudflare Worker holding the deploy gate, runs and review, a model gateway, D1 and R2. Runners anywhere claim runs and execute agents in Docker; their model calls pass through the gateway to your provider. A judge scores each run, and a person sees only flagged runs." src="docs/architecture-light.svg" width="100%">
+</picture>
 
 ## The loop
 | Step | What Tidegate does |

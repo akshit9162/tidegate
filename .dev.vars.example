@@ -1,0 +1,5 @@
+# Copy to .dev.vars for `tidegate dev` / `npm run dev`. In production use `wrangler secret put`.
+# SECRETS_KEY: openssl rand -base64 32
+SECRETS_KEY=
+# RUNNER_TOKEN: openssl rand -hex 24 (the runner uses the same value)
+RUNNER_TOKEN=
