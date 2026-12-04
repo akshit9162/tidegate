@@ -1,3 +1,5 @@
+import { PANEL_TYPES } from "./view.js";
+
 // tidegate.json: the agents in a project, how each is triggered, and which files they keep between runs.
 // Parsed once at the boundary; everything after trusts the returned shape.
 
@@ -15,7 +17,9 @@ export function seconds(text) {
 
 const KEYS = {
   project: ["agents", "state", "checks", "gate", "image", "judge"],
-  agent: ["name", "run", "description", "every", "http", "public", "timeout", "secrets", "review", "examples", "trace", "on", "expect"],
+  agent: ["name", "run", "description", "every", "http", "public", "timeout", "secrets", "review", "examples", "trace", "on", "expect", "view"],
+  view: ["title", "panels", "ui"],
+  panel: ["type", "label", "from", "to", "subject", "body", "columns", "name"],
   rule: ["path", "required", "max_length", "min_length", "one_of", "matches", "not_matches"],
   probe: ["same", "field", "kinds"],
   on: ["github"],
@@ -102,7 +106,7 @@ export function parseConfig(text) {
     const examples = a.examples ?? 5;
     if (!Number.isInteger(examples) || examples < 0 || examples > 20) problems.push(`${where}: "examples" is a whole number from 0 to 20`);
     agents.push({ name: a.name, run: a.run, description: String(a.description ?? ""), every, http: a.http !== false, public: a.public === true, timeout, secrets, review,
-      examples, trace: a.trace !== false, on: parseOn(a.on, where, problems), expect: parseExpect(a.expect, where, problems) });
+      examples, trace: a.trace !== false, on: parseOn(a.on, where, problems), expect: parseExpect(a.expect, where, problems), view: parseView(a.view, where, problems) });
   }
   if (new Set(agents.map((a) => a.name)).size !== agents.length) problems.push("tidegate.json: agent names must be unique");
   for (const a of agents) {
@@ -171,6 +175,39 @@ function parseExpect(expect, where, problems) {
       one_of: r.one_of ?? null, matches: r.matches ?? null, not_matches: r.not_matches ?? null };
   }
   return Object.keys(rules).length ? rules : null;
+}
+
+const VIEW_EXAMPLE = '{"title": "{input.company}", "panels": [{"type": "email", "subject": "output.subject", "body": "output.body"}]}';
+const DATA_PATH = /^(input|output)(\.[\w-]+)*$/;
+
+/**
+ * An agent's "view": how its review screen shows a run. { title (text with {input.x} / {output.y}),
+ * panels: [{type, label, ...}], ui (a self-contained HTML file in the project, drawn in a sandboxed frame) }.
+ * Panel types and the keys each reads are in view.js PANEL_TYPES; paths start with input or output.
+ */
+function parseView(view, where, problems) {
+  if (view == null) return null;
+  const at = `${where}: view`;
+  if (typeof view !== "object" || Array.isArray(view)) { problems.push(`${at} is ${VIEW_EXAMPLE}`); return null; }
+  unknownKeys(view, "view", at, problems);
+  const panels = [];
+  if (view.panels != null && !Array.isArray(view.panels)) problems.push(`${at}: "panels" is a list, e.g. [{"type": "text", "from": "output.reply"}]`);
+  for (const [i, p] of (Array.isArray(view.panels) ? view.panels : []).entries()) {
+    const pat = `${at} panels[${i}]`;
+    if (!p || typeof p !== "object" || !PANEL_TYPES[p.type]) { problems.push(`${pat}: "type" is one of ${Object.keys(PANEL_TYPES).join(", ")}`); continue; }
+    unknownKeys(p, "panel", pat, problems);
+    const keys = PANEL_TYPES[p.type];
+    for (const k of Object.keys(p)) if (!["type", "label", ...keys].includes(k) && KEYS.panel.includes(k)) problems.push(`${pat}: a ${p.type} panel reads ${keys.join(", ")}, not "${k}"`);
+    const paths = p.type === "fields" ? (Array.isArray(p.from) ? p.from : [null]) : p.type === "email" ? [p.subject, p.body, ...(p.to != null ? [p.to] : [])] : p.type === "file" ? [] : [p.from];
+    for (const x of paths) if (typeof x !== "string" || !DATA_PATH.test(x)) problems.push(`${pat}: ${JSON.stringify(x ?? null)} is not a path like "output.reply" or "input.ticket.body"`);
+    if (p.type === "file" && !(typeof p.name === "string" && /^[\w][\w.-]{0,99}$/.test(p.name))) problems.push(`${pat}: "name" is the file the run writes to $TIDEGATE_FILES, e.g. "resume.pdf"`);
+    if (p.type === "table" && p.columns != null && !(Array.isArray(p.columns) && p.columns.every((c) => typeof c === "string"))) problems.push(`${pat}: "columns" lists keys of each row`);
+    panels.push({ type: p.type, label: p.label == null ? null : String(p.label), ...Object.fromEntries(keys.filter((k) => p[k] != null).map((k) => [k, p[k]])) });
+  }
+  const ui = view.ui == null ? null : cleanPath(view.ui);
+  if (view.ui != null && !(ui && /\.html?$/.test(ui))) problems.push(`${at}: "ui" is an .html file in the project, e.g. "ui/review.html"`);
+  if (view.title != null && typeof view.title !== "string") problems.push(`${at}: "title" is text, e.g. "{input.company} · {input.role}"`);
+  return { title: view.title ?? null, panels, ui };
 }
 
 const PROBE_EXAMPLE = '{"same": ["label"], "field": "ticket", "kinds": ["repeat", "noise", "injection"]}';

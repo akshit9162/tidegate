@@ -63,6 +63,7 @@ Blocked: worse than the live version on 2 real inputs. The live version stays.
 - Optionally reruns **old failures** as their own group
 - **Fails closed**: a dropped eval counts as worse; too few inputs means no decision
 - Works for agents with **no pass/fail signal**: rules, a [side-by-side judge, probes and outcomes](docs/evals.md)
+- A [review screen per agent](docs/views.md), drawn for its use case
 
 </td>
 </tr>

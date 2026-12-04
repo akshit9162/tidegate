@@ -433,6 +433,32 @@ assert.match(r.out, /side by side: this version better on 0, live better on 0, e
 await config((c) => (c.gate = { replay: 1, replay_failed: 2, agents: ["flaky"] }));
 step("gate probes, pins and side by side: a version that obeys a hidden instruction and reads colder is blocked; an equal one goes live");
 
+// 5. A review screen per agent, from tidegate.json "view", with a custom screen as a file in the project.
+await config((c) => {
+  const n = c.agents.find((a) => a.name === "note");
+  n.view = { title: "Reply: {input.msg}", panels: [{ type: "email", subject: "output.label", body: "output.reply" }], ui: "ui/note.html" };
+});
+r = await tidegate("deploy", "--name", name);
+assert.match(r.out, /agent "note" has view "ui" ui\/note.html, which is not in the upload/, r.out);
+await mkdir(path.join(dir, "ui"));
+await writeFile(path.join(dir, "ui", "note.html"), "<!doctype html><p id=x>custom note screen</p>");
+r = await tidegate("deploy", "--name", name);
+assert.match(r.out, /Live: /, r.out);
+const page = await fetch(`${API}/review/${name}/note`);
+assert.equal(page.status, 200);
+assert.match(await page.text(), /function renderView\(view, run\)/);
+assert.equal((await api(`/api/projects/${name}`)).body.agents.find((a) => a.name === "note").view.panels[0].type, "email");
+const recent = (await api(`/api/projects/${name}/agents/note/recent`)).body.runs;
+const greeted = recent.find((x) => x.id === notes[0].id);
+assert.deepEqual([greeted.outcome, greeted.pinned, greeted.input.msg], [true, true, "hello"]);
+assert.ok(!recent.some((x) => x.trigger === "replay"), "replays are not listed");
+const ui = await fetch(`${API}/api/projects/${name}/agents/note/ui`, { headers: { authorization: `Bearer ${await token()}` } });
+assert.equal(await ui.text(), "<!doctype html><p id=x>custom note screen</p>");
+assert.equal((await fetch(`${API}/api/projects/${name}/agents/note/ui`)).status, 401, "the custom screen needs the token");
+r = await tidegate("dashboard", "note");
+assert.match(r.out, new RegExp(`/review/${name}/note#token=`), r.out);
+step("view: each agent gets a review screen drawn from its view; a custom screen ships as a file and needs the token");
+
 mock.close();
 
 // 5. git push to deploy, through the git-remote-tidegate helper.

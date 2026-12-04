@@ -18,6 +18,10 @@ Added (evals for agents with no measurable outcome; guide in [docs/evals.md](doc
 - Edit size in `tidegate scorecard`: how much people changed outputs before accepting them.
 - `tidegate suggest-evals [AGENT]`: review notes grouped into judge questions to paste into tidegate.json.
 
+- A review screen per agent at `/review/<project>/<agent>` (`tidegate dashboard AGENT`), drawn from
+  `"view"` in tidegate.json: a title and panels (text, email, list, table, diff, link, file, fields), or a
+  custom HTML file in a sandboxed frame. Guide in [docs/views.md](docs/views.md).
+
 To update: restart `tidegate dev`, which adds the two new tables. A Cloudflare deploy needs
 `npm run db:remote` once.
 

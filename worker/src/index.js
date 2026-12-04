@@ -2,7 +2,7 @@ import { api } from "./api.js";
 import { gateway } from "./gateway.js";
 import { githubHook } from "./hooks.js";
 import { invoke } from "./invoke.js";
-import { dashboard, home } from "./pages.js";
+import { agentPage, dashboard, home } from "./pages.js";
 import { runnerApi, schedule } from "./runner.js";
 import { HttpError, json } from "./util.js";
 
@@ -32,6 +32,8 @@ async function handle(request, env, ctx) {
   if (path.startsWith("/api/")) return api(request, env, path);
   if (path === "/") return home(env);
   if (path === "/dashboard") return dashboard();
+  const review = /^\/review\/([a-z0-9-]{1,32})\/([a-z0-9-]{1,40})$/.exec(path);
+  if (review) return agentPage(review[1], review[2]);
   return new Response("Not found.", { status: 404 });
 }
 

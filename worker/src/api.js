@@ -1,10 +1,11 @@
 // The owner API: deploys, rollback, secrets, runs. Each project has one token, returned once
 // when the project is created by its first deploy.
 import { parseConfig } from "./config.js";
-import { loadScorecard, replay } from "./loop.js";
+import { withExpect } from "./evals.js";
+import { expectRules, loadScorecard, replay } from "./loop.js";
 import { decide } from "./review.js";
 import { FILE_NAME, queueRun } from "./runner.js";
-import { createVersion, finalize, missingBlobs } from "./versions.js";
+import { createVersion, finalize, missingBlobs, versionFiles, versionMeta } from "./versions.js";
 import { HttpError, PROJECT, SHA, bearer, body, encrypt, json, now, pattern, sha256 } from "./util.js";
 
 const MAX_FILES = 20_000;
@@ -146,13 +147,22 @@ async function ownedRun(env, request, id) {
   return r;
 }
 
+/** Each run with its expect results as checks: {expect.<name>: {pass, why}}, from its own version's rules. */
+async function withChecks(env, runs) {
+  const rules = await expectRules(env, runs.map((r) => r.version));
+  return runs.map((r) => {
+    const expect = rules.get(r.version)?.[r.agent];
+    return expect ? { ...r, checks: withExpect(r.output == null ? {} : r.output, expect).evals ?? {} } : r;
+  }).map((r) => (r.checks ? { ...r, checks: Object.fromEntries(Object.entries(r.checks).filter(([k]) => k.startsWith("expect."))) } : r));
+}
+
 async function reviews(env, request, name) {
   await owner(env, request, name);
   const rows = (await env.DB.prepare(
     `SELECT r.*, (SELECT COUNT(*) FROM calls c WHERE c.run = r.id) AS calls,
        (SELECT SUM(COALESCE(c.input_tokens, 0) + COALESCE(c.output_tokens, 0)) FROM calls c WHERE c.run = r.id) AS tokens
      FROM runs r WHERE r.project = ? AND r.review = 'waiting' ORDER BY r.ended_at, r.id`).bind(name).all()).results;
-  return json({ reviews: rows.map(fullRun) });
+  return json({ reviews: await withChecks(env, rows.map(fullRun)) });
 }
 
 async function runFile(env, request, id, file) {
@@ -212,6 +222,30 @@ async function notes(env, request, name) {
   return json({ notes: rows, decided: decided.n });
 }
 
+/** An agent's recent finished live runs, with output, outcome and pin, for its review screen. */
+async function agentRecent(env, request, name, agent) {
+  await owner(env, request, name);
+  const limit = Math.min(Number(new URL(request.url).searchParams.get("limit") ?? 20), 100);
+  const rows = (await env.DB.prepare(
+    `SELECT r.*, o.good AS outcome, o.note AS outcome_note, (SELECT 1 FROM pins p WHERE p.run = r.id) AS pinned FROM runs r LEFT JOIN outcomes o ON o.run = r.id
+     WHERE r.project = ? AND r.agent = ? AND r.kind = 'agent' AND r.trigger != 'replay' AND r.status IN ('ok', 'failed', 'timeout') AND (r.review IS NULL OR r.review != 'waiting')
+     ORDER BY r.ended_at DESC, r.id DESC LIMIT ?`,
+  ).bind(name, agent, limit).all()).results;
+  return json({ runs: await withChecks(env, rows.map((r) => ({ ...fullRun(r), outcome: r.outcome == null ? null : r.outcome === 1, outcome_note: r.outcome_note, pinned: r.pinned === 1 }))) });
+}
+
+/** The live version's custom review screen for an agent (tidegate.json view "ui"), as text. */
+async function agentUi(env, request, name, agent) {
+  const p = await owner(env, request, name);
+  if (!p.production) throw new HttpError(404, `${name} has no live version`);
+  const ui = (await versionMeta(env, p.production)).config.agents.find((a) => a.name === agent)?.view?.ui;
+  if (!ui) throw new HttpError(404, `agent ${agent} has no view "ui"`);
+  const sha = (await versionFiles(env, p.production)).get(ui);
+  const obj = sha && (await env.FILES.get(`blobs/${sha}`));
+  if (!obj) throw new HttpError(404, `the live version has no file ${ui}`);
+  return new Response(await obj.text(), { headers: { "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff" } });
+}
+
 async function runNow(env, request, name, agent) {
   const p = await owner(env, request, name);
   const v = p.production && (await env.DB.prepare("SELECT config FROM versions WHERE id = ?").bind(p.production).first());
@@ -246,6 +280,8 @@ export async function api(request, env, path) {
   if (method === "POST" && (x = m(/^\/api\/runs\/(\w+)\/outcome$/))) return outcome(env, request, x[1]);
   if (["POST", "DELETE"].includes(method) && (x = m(/^\/api\/runs\/(\w+)\/pin$/))) return pin(env, request, x[1], method === "POST");
   if (method === "GET" && (x = m(/^\/api\/projects\/([\w-]+)\/notes$/))) return notes(env, request, x[1]);
+  if (method === "GET" && (x = m(/^\/api\/projects\/([\w-]+)\/agents\/([\w-]+)\/recent$/))) return agentRecent(env, request, x[1], x[2]);
+  if (method === "GET" && (x = m(/^\/api\/projects\/([\w-]+)\/agents\/([\w-]+)\/ui$/))) return agentUi(env, request, x[1], x[2]);
   if (method === "GET" && (x = m(/^\/api\/runs\/(\w+)\/calls$/))) {
     await ownedRun(env, request, x[1]);
     const calls = (await env.DB.prepare("SELECT id, provider, path, model, status, input_tokens, output_tokens, ms, at FROM calls WHERE run = ? ORDER BY at, id").bind(x[1]).all()).results;

@@ -29,6 +29,7 @@ export async function checkVersion(files, config, read) {
   for (const a of config.agents) {
     const entry = ENTRY.exec(a.run.trim())?.[1]?.replace(/^\.\//, "");
     if (entry && !files.has(entry)) problems.push(`tidegate.json: agent "${a.name}" runs ${entry}, which is not in the upload`);
+    if (a.view?.ui && !files.has(a.view.ui)) problems.push(`tidegate.json: agent "${a.name}" has view "ui" ${a.view.ui}, which is not in the upload`);
   }
   for (const path of files.keys()) {
     if (!TEXT.test(path)) continue;

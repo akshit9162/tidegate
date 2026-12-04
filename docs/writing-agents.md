@@ -7,6 +7,8 @@
 - Report how sure you are and how you did: `{"confidence": 0.8, "evals": {"cites_source": true}}`.
   With no way to check your own output, let Tidegate check it: rules, a side-by-side judge, probes and
   outcomes are in [evals for agents with no measurable outcome](evals.md).
+- Give the agent its own review screen with `"view"`: an email, a diff, a table, or your own HTML file.
+  See [a review screen for each agent](views.md).
 - `$TIDEGATE_EXAMPLES` holds reviewed outputs: `good` (approved or corrected) and `avoid` (rejected, with
   the reviewer's note). Use them as few-shot examples.
 - Files in tidegate.json `state` are kept between runs; files written to `$TIDEGATE_FILES` are kept with the

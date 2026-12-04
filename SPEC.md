@@ -216,6 +216,21 @@ that do not come from the agent. User guide: [docs/evals.md](docs/evals.md).
 Both tables are created by `CREATE TABLE IF NOT EXISTS`, which `tidegate dev` applies at every start, so
 an existing database gains them without a migration. No existing table changed.
 
+### A review screen per agent (built 2026-12-04)
+Each agent gets a page at `/review/<project>/<agent>`, drawn from its tidegate.json `view` (title template
+and panels: text, email, list, table, diff, link, file, fields) or from a custom `view.ui` HTML file.
+User guide: [docs/views.md](docs/views.md).
+
+- The renderer is one source string (`view.js` `VIEW_RENDER`) that the page runs and the unit tests
+  evaluate, so the tested code is the drawn code.
+- The decision bar, outcome and pin buttons are Tidegate's on every screen: a custom screen cannot record
+  decisions anywhere else, so every decision still feeds the evals.
+- `view.ui` is drawn in an `<iframe sandbox="allow-scripts" srcdoc>`: an opaque origin with no access
+  to the token. It receives the run by `postMessage` and can send back an edited output or a note.
+- New API: `GET /api/projects/P/agents/A/recent` (finished live runs with outcome, pin and `expect` checks)
+  and `GET /api/projects/P/agents/A/ui` (the live version's custom screen). Reviews also carry `checks`.
+- Not built: `tidegate new` generating a screen with the agent, because `tidegate new` does not exist yet.
+
 ## Isolation
 `tidegate runner --isolate docker` runs every check and agent run in a container: the project's own
 `Dockerfile` if it has one, else tidegate.json `"image"` or a Python or Node base with the project's

@@ -683,7 +683,7 @@ const USAGE = `tidegate <command>
   pin RUN [--note TEXT] | unpin RUN              every gate replays a pinned run's input, as its own group
   suggest-evals [AGENT]                          turn your review notes into judge questions for tidegate.json
   logs RUN_ID                                    a run's full log
-  dashboard                                      print the live view URL, signed in
+  dashboard [AGENT]                              print the live view URL, signed in; with AGENT, its review screen
   trace RUN [CALL]                               the model calls a run made (model, tokens, time), or one call's bodies
   dev [--port 8787] [--isolate docker]           run all of Tidegate on this machine (Worker, database, runner); no account
   runner [--once] [--isolate docker]             run queued checks and agent runs (needs RUNNER_TOKEN); docker runs each in a container
@@ -892,7 +892,7 @@ async function main(argv) {
     }
     case "dashboard": {
       const p = await here();
-      console.log(`${API}/dashboard#project=${p}&token=${await tokenFor(p)}`);
+      console.log(rest[0] ? `${API}/review/${p}/${rest[0]}#token=${await tokenFor(p)}` : `${API}/dashboard#project=${p}&token=${await tokenFor(p)}`);
       return;
     }
     case "dev":
