@@ -1,4 +1,7 @@
-# Tidegate
+<h1><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/header-dark.svg">
+  <img alt="Tidegate. A worse agent can't go live." src="docs/header-light.svg" width="100%">
+</picture></h1>
 
 [![npm](https://img.shields.io/npm/v/tidegate)](https://www.npmjs.com/package/tidegate) [![test](https://github.com/akshit9162/tidegate/actions/workflows/test.yml/badge.svg)](https://github.com/akshit9162/tidegate/actions/workflows/test.yml) [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
