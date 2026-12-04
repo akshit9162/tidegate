@@ -7,6 +7,7 @@
 //   reject:  records your note; nothing runs
 // With review.when "flagged", only runs that something flags wait; the rest are approved automatically
 // (review 'auto') and their "then" agent runs at once.
+import { withExpect } from "./evals.js";
 import { withJudge } from "./loop.js";
 import { queueRun } from "./runner.js";
 import { HttpError, now } from "./util.js";
@@ -35,7 +36,7 @@ export function flagRun({ output, problems = [], trigger, minConfidence = 0.7, j
 /** The review state a finished run starts in, and why. */
 export function reviewState(agent, run, status, output, problems, judge = null) {
   if (status !== "ok" || !agent?.review || run.trigger === "replay" || output?.review === false) return { review: null, flags: [] };
-  const flags = flagRun({ output: withJudge(output, judge), problems, trigger: run.trigger, minConfidence: agent.review.min_confidence, judgeError: judge?.error ?? null });
+  const flags = flagRun({ output: withExpect(withJudge(output, judge), agent.expect), problems, trigger: run.trigger, minConfidence: agent.review.min_confidence, judgeError: judge?.error ?? null });
   return { review: agent.review.when === "flagged" && !flags.length ? "auto" : "waiting", flags };
 }
 

@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS versions (
   problems TEXT,                  -- JSON list of check failures
   promote INTEGER NOT NULL DEFAULT 1,
   on_ready TEXT,                  -- JSON {"replay": {"agent", "last"}}: replays to queue once the version is ready
-  gate TEXT,                      -- JSON: tidegate.json "gate" verdict {status: replaying | passed | blocked, against, agents}
+  gate TEXT,                      -- JSON: tidegate.json "gate" verdict {status: replaying | passed | blocked | insufficient_data, against, agents, ...} (loop.js)
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS versions_project ON versions(project, created_at);
@@ -93,3 +93,23 @@ CREATE TABLE IF NOT EXISTS state (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (project, path)
 );
+
+-- What happened after a run, reported later by a person or a system (a reply came, a candidate got an
+-- interview, a customer reopened the ticket). Used to check whether the judge and the reviews predict it.
+CREATE TABLE IF NOT EXISTS outcomes (
+  run TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  good INTEGER NOT NULL,          -- 1 good, 0 bad
+  note TEXT,
+  at INTEGER NOT NULL
+);
+
+-- Inputs a person pinned: every gate replays them, whatever their age, judged as their own group.
+CREATE TABLE IF NOT EXISTS pins (
+  run TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  note TEXT,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pins_project ON pins(project, agent);

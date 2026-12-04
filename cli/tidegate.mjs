@@ -10,6 +10,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { distance } from "../worker/src/config.js";
 import { judgeRun, runState } from "./judge.mjs";
+import { compareQuestion, compareState, pairWinner, suggestChecks } from "../worker/src/evals.js";
 
 const DEFAULT_API = "http://localhost:8787";
 let API = (process.env.TIDEGATE_API ?? DEFAULT_API).replace(/\/$/, "");
@@ -154,7 +155,7 @@ export async function deploy(dir, { name, promote = true, wait = true, replay = 
       r = { ...r, gate: v.gate, live: v.production };
       if (v.gate?.status !== "replaying") break;
       if (!wait || Date.now() > until) {
-        log(`Gate: replaying ${v.gate.runs / 2} past inputs on this version and on ${v.gate.against}; it goes live if it is no worse. See tidegate status.`);
+        log(`Gate: replaying ${v.gate.inputs ?? v.gate.runs / 2} past inputs on this version and on ${v.gate.against}; it goes live if it is no worse. See tidegate status.`);
         return { project, ...r, status: "gating" };
       }
       await new Promise((res) => setTimeout(res, 3000));
@@ -188,6 +189,8 @@ export function gateText(gate, version) {
     if (a.candidate.ok_rate !== a.live.ok_rate) parts.unshift(`ok ${pct(a.candidate.ok_rate)} (live ${pct(a.live.ok_rate)})`);
     lines.push(`  ${a.agent}: ${parts.join(", ") || `ok ${pct(a.candidate.ok_rate)}`}`);
     if (a.failed) lines.push(`    went right on ${a.failed.fixed} of ${a.failed.inputs} inputs that went wrong before (live ${a.failed.live_fixed})`);
+    if (a.pinned) lines.push(`    replayed ${a.pinned.inputs} pinned input${a.pinned.inputs === 1 ? "" : "s"}`);
+    if (a.compare?.pairs) lines.push(`    side by side: this version better on ${a.compare.cand}, live better on ${a.compare.live}, even on ${a.compare.same}`);
     for (const w of a.worse) lines.push(`    worse: ${w}`);
   }
   if (gate.status !== "passed") lines.push(`  Ship it anyway: tidegate promote ${version}`);
@@ -227,7 +230,7 @@ async function showRuns(project, log = console.log) {
   if (!runs.length) log("No runs yet.");
   for (const r of runs) {
     const time = r.started_at ? `${Math.round(((r.ended_at ?? now) - r.started_at) / 6) / 10}m` : "";
-    log(`${r.id}  ${(r.agent ?? "checks").padEnd(12)} ${r.trigger.padEnd(8)} ${r.status.padEnd(8)} ${ago(r.queued_at, now).padEnd(8)} ${time.padEnd(6)} ${r.problems[0] ?? ""}`.trimEnd());
+    log(`${r.id}  ${(r.agent ?? (r.kind === "compare" ? "compare" : "checks")).padEnd(12)} ${r.trigger.padEnd(8)} ${r.status.padEnd(8)} ${ago(r.queued_at, now).padEnd(8)} ${time.padEnd(6)} ${r.problems[0] ?? ""}`.trimEnd());
   }
   if (patterns.length) {
     log("\nRepeated problems (runs out of the last 20):");
@@ -243,10 +246,27 @@ export function printScorecard(rows, production, log = console.log) {
     const evals = Object.entries(r.evals).map(([k, e]) => `${k} ${e.pass_rate != null ? pct(e.pass_rate) : ""}${e.mean != null ? ` ${e.mean}` : ""}`.trim()).join(", ");
     log(`${(r.version + (r.version === production ? "*" : "")).padEnd(19)}${r.agent.padEnd(13)}${r.kind.padEnd(8)}${String(r.runs).padEnd(6)}${pct(r.ok_rate).padEnd(6)}` +
       `${(r.reviewed ? `${pct(r.approval_rate)} of ${r.reviewed}` : "-").padEnd(10)}${pct(r.approved_first_time).padEnd(10)}${String(r.auto ?? 0).padEnd(6)}${String(r.median_tokens ?? "-").padEnd(8)}${(r.judge_agreement?.n ? `${pct(r.judge_agreement.rate)} of ${r.judge_agreement.n}` : "-").padEnd(11)}${evals}`);
+    const more = [];
+    if (r.edit != null) more.push(`people changed ${pct(r.edit)} of the output on average`);
+    if (r.outcomes) more.push(`outcomes ${pct(r.outcome_good)} good of ${r.outcomes}`);
+    if (r.judge_vs_outcome?.n) more.push(`judge≈outcome ${pct(r.judge_vs_outcome.rate)} of ${r.judge_vs_outcome.n}`);
+    if (r.review_vs_outcome?.n) more.push(`review≈outcome ${pct(r.review_vs_outcome.rate)} of ${r.review_vs_outcome.n}`);
+    if (more.length) log(`${" ".repeat(19)}${more.join("; ")}`);
   }
   log("* live version. approved = approved / reviewed (a correction is not an approval); 1st-time = approved without a revision;");
   log("  auto = approved without review because nothing flagged them; tokens = median model tokens per run;");
-  log("  judge≈you = how often the judge's pass/fail matched your approve vs not, over runs you decided.");
+  log("  judge≈you = how often the judge's pass/fail matched your approve vs not, over runs you decided;");
+  log("  judge≈outcome, review≈outcome = how often they predicted the outcome reported later (tidegate outcome).");
+}
+
+export function printSuggestions(groups, decided, log = console.log) {
+  if (!groups.length) return log("No review notes yet. Reject, revise or correct runs with --note, then run this again.");
+  log(`From ${groups.reduce((a, g) => a + g.times, 0)} review notes, ${groups.length} problem${groups.length === 1 ? "" : "s"}, most repeated first.`);
+  log('Paste the ones you agree with into tidegate.json "judge" > "questions":\n');
+  const questions = Object.fromEntries(groups.map((g) => [g.name, g.question]));
+  for (const g of groups) log(`  ${g.name}: ${g.times} time${g.times === 1 ? "" : "s"}, e.g. ${g.runs.slice(0, 3).join(", ")}`);
+  log(`\n${JSON.stringify(questions, null, 2)}\n`);
+  log(`Before trusting a question in the gate, deploy it and read judge≈you in tidegate scorecard: you have decided ${decided} runs it can be checked against.`);
 }
 
 // ---- runner ----
@@ -354,8 +374,40 @@ async function dockerImage(work, task, log) {
   }
 }
 
+/**
+ * A gate's side-by-side comparison: for each input, the judge sees both outputs twice, the candidate first
+ * and then second, and a version wins the input only when both orders pick it.
+ */
+export async function runCompare(task, token, say, ask = judgeRun) {
+  const { run, compare } = task;
+  const beat = setInterval(() => call("POST", `/api/runner/runs/${run.id}/heartbeat`, { token, body: { log_tail: "" } }).catch(() => {}), 15_000);
+  let status = "ok", output, log = "";
+  try {
+    if (!compare.judge) throw new Error('gate "compare" needs a "judge" in tidegate.json');
+    if (compare.judge.missing_key) throw new Error(`secret ${compare.judge.missing_key} is not set (tidegate secret set ${compare.judge.missing_key})`);
+    const judge = { ...compare.judge, questions: { compare: compareQuestion(compare.instructions) } };
+    const pick = async (input, a, b) => (await ask(judge, compare.judge.key, compareState(input, a, b))).results.compare.answer.choice;
+    const winners = [];
+    for (const p of compare.pairs) {
+      const winner = pairWinner(await pick(p.input, p.cand, p.live), await pick(p.input, p.live, p.cand));
+      winners.push({ agent: p.agent, replay_of: p.replay_of, winner });
+      log += `${p.agent} ${p.replay_of}: ${winner}\n`;
+    }
+    output = { winners };
+  } catch (e) {
+    status = "failed";
+    output = { error: e.message.slice(0, 300) };
+    log += `${e.message}\n`;
+  } finally {
+    clearInterval(beat);
+  }
+  say(`${run.id} ${run.project} side-by-side comparison of ${compare.pairs.length} inputs: ${status}`);
+  await call("POST", `/api/runner/runs/${run.id}/finish`, { token, body: { status, exit_code: status === "ok" ? 0 : 1, log, output } });
+}
+
 async function runTask(task, token, say, isolate = "none") {
   const { run } = task;
+  if (task.compare) return runCompare(task, token, say);
   // Docker on macOS (Colima, Docker Desktop) shares only the home folder with its VM, so containers get a folder under TIDEGATE_HOME.
   if (isolate === "docker") await mkdir(path.join(HOME, "work"), { recursive: true });
   const work = await mkdtemp(isolate === "docker" ? path.join(HOME, "work", `${run.project}-`) : path.join(tmpdir(), `tidegate-${run.project}-`));
@@ -627,6 +679,9 @@ const USAGE = `tidegate <command>
   scorecard [AGENT]                              per version: ok rate, review outcomes, evals; live and replayed
   replay AGENT VERSION [--last N]                rerun AGENT's last N real inputs on VERSION (deploy it with --no-promote)
   promote VERSION                                make VERSION the live one
+  outcome RUN good|bad [--note TEXT]             what happened after a run (a reply came, the customer came back)
+  pin RUN [--note TEXT] | unpin RUN              every gate replays a pinned run's input, as its own group
+  suggest-evals [AGENT]                          turn your review notes into judge questions for tidegate.json
   logs RUN_ID                                    a run's full log
   dashboard                                      print the live view URL, signed in
   trace RUN [CALL]                               the model calls a run made (model, tokens, time), or one call's bodies
@@ -640,7 +695,7 @@ Git: git remote add tidegate tidegate::PROJECT, then git push tidegate main depl
 Environment: TIDEGATE_API (default http://localhost:8787), TIDEGATE_TOKEN, RUNNER_TOKEN.`;
 
 const COMMANDS = ["deploy", "status", "trace", "rollback", "secret", "invoke", "runs", "reviews", "approve", "correct", "revise", "reject",
-  "scorecard", "replay", "promote", "files", "logs", "dashboard", "dev", "runner", "mcp"];
+  "scorecard", "replay", "promote", "files", "logs", "dashboard", "dev", "runner", "mcp", "outcome", "pin", "unpin", "suggest-evals"];
 const FLAGS = ["--name", "--no-promote", "--replay", "--wait", "--file", "--isolate", "--last", "--note", "--out", "--output", "--port", "--once"];
 
 async function main(argv) {
@@ -781,6 +836,29 @@ async function main(argv) {
       if (!rest[1]) throw new CliError("TG_USAGE", "usage: tidegate replay AGENT VERSION [--last N]", 2);
       const r = await call("POST", `/api/projects/${p}/agents/${rest[0]}/replay`, { token: await tokenFor(p), body: { version: rest[1], last: last ? Number(last) : undefined } });
       console.log(`Replaying ${r.queued.length} inputs of ${rest[0]} on ${r.version}. Compare with: tidegate scorecard ${rest[0]}`);
+      return;
+    }
+    case "outcome": {
+      const note = flag("--note") ?? "";
+      const p = await here();
+      if (!rest[0] || !["good", "bad"].includes(rest[1])) throw new CliError("TG_USAGE", "usage: tidegate outcome RUN good|bad [--note TEXT]", 2);
+      const r = await call("POST", `/api/runs/${rest[0]}/outcome`, { token: await tokenFor(p), body: { good: rest[1] === "good", note } });
+      console.log(`${r.run}: outcome ${r.outcome}.`);
+      return;
+    }
+    case "pin":
+    case "unpin": {
+      const note = flag("--note") ?? "";
+      const p = await here();
+      if (!rest[0]) throw new CliError("TG_USAGE", `usage: tidegate ${cmd} RUN`, 2);
+      const r = await call(cmd === "pin" ? "POST" : "DELETE", `/api/runs/${rest[0]}/pin`, { token: await tokenFor(p), body: cmd === "pin" ? { note } : undefined });
+      console.log(r.pinned ? `Pinned ${r.run}: every gate replays its input (${r.pins} pinned for ${r.agent}).` : `Unpinned ${r.run}.`);
+      return;
+    }
+    case "suggest-evals": {
+      const p = await here();
+      const { notes, decided } = await call("GET", `/api/projects/${p}/notes${rest[0] ? `?agent=${rest[0]}` : ""}`, { token: await tokenFor(p) });
+      printSuggestions(suggestChecks(notes), decided);
       return;
     }
     case "promote": {

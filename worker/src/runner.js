@@ -75,6 +75,7 @@ async function claim(env) {
   const files = Object.fromEntries(await versionFiles(env, run.version));
   const head = { id: run.id, project: run.project, kind: run.kind, agent: run.agent, trigger: run.trigger, version: run.version };
   if (run.kind === "check") return json({ run: head, files, commands: config.checks, timeout: 600, env: {}, state: {}, state_paths: [], image: config.image ?? null });
+  if (run.kind === "compare") return json({ run: head, compare: { ...JSON.parse(run.input), judge: await judgeSettings(env, run.project, config.judge) } });
 
   const agent = config.agents.find((a) => a.name === run.agent);
   if (!agent) {
@@ -97,15 +98,17 @@ async function claim(env) {
     await env.DB.prepare("UPDATE runs SET trace_token = ? WHERE id = ?").bind(await sha256(gateway), run.id).run();
   }
   // The judge's settings and API key, for agents it covers. The key goes to the runner, never to the agent.
-  let judge = null;
-  if (config.judge && (!config.judge.agents || config.judge.agents.includes(agent.name))) {
-    const { key, agents: _a, gate: _g, ...rest } = config.judge;
-    const s = key && (await env.DB.prepare("SELECT value FROM secrets WHERE project = ? AND name = ?").bind(run.project, key).first());
-    judge = { ...rest, key: s ? await decrypt(env, s.value) : null, missing_key: key && !s ? key : null };
-  }
+  const judge = config.judge && (!config.judge.agents || config.judge.agents.includes(agent.name)) ? await judgeSettings(env, run.project, config.judge) : null;
   return json({ run: head, files, commands: [agent.run], timeout: agent.timeout, env: secretEnv, missing_secrets: missing, judge,
     input: run.input == null ? null : JSON.parse(run.input), input_files: JSON.parse(run.input_files ?? "{}"), state, state_paths: config.state,
     examples: await examplesFor(env, run.project, run.agent, agent.examples, run.input), gateway, image: config.image ?? null });
+}
+
+async function judgeSettings(env, project, judge) {
+  if (!judge) return null;
+  const { key, agents: _a, gate: _g, ...rest } = judge;
+  const s = key && (await env.DB.prepare("SELECT value FROM secrets WHERE project = ? AND name = ?").bind(project, key).first());
+  return { ...rest, key: s ? await decrypt(env, s.value) : null, missing_key: key && !s ? key : null };
 }
 
 async function heartbeat(env, request, id) {

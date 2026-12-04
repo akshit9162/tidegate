@@ -15,11 +15,13 @@ export function seconds(text) {
 
 const KEYS = {
   project: ["agents", "state", "checks", "gate", "image", "judge"],
-  agent: ["name", "run", "description", "every", "http", "public", "timeout", "secrets", "review", "examples", "trace", "on"],
+  agent: ["name", "run", "description", "every", "http", "public", "timeout", "secrets", "review", "examples", "trace", "on", "expect"],
+  rule: ["path", "required", "max_length", "min_length", "one_of", "matches", "not_matches"],
+  probe: ["same", "field", "kinds"],
   on: ["github"],
   github: ["events", "secret"],
   review: ["then", "when", "min_confidence"],
-  gate: ["replay", "replay_failed", "agents", "tolerance", "min_inputs"],
+  gate: ["replay", "replay_failed", "agents", "tolerance", "min_inputs", "probe", "compare"],
   judge: ["provider", "model", "url", "key", "agents", "gate", "questions"],
   question: ["type", "instructions", "pass", "threshold", "criteria", "min"],
 };
@@ -100,7 +102,7 @@ export function parseConfig(text) {
     const examples = a.examples ?? 5;
     if (!Number.isInteger(examples) || examples < 0 || examples > 20) problems.push(`${where}: "examples" is a whole number from 0 to 20`);
     agents.push({ name: a.name, run: a.run, description: String(a.description ?? ""), every, http: a.http !== false, public: a.public === true, timeout, secrets, review,
-      examples, trace: a.trace !== false, on: parseOn(a.on, where, problems) });
+      examples, trace: a.trace !== false, on: parseOn(a.on, where, problems), expect: parseExpect(a.expect, where, problems) });
   }
   if (new Set(agents.map((a) => a.name)).size !== agents.length) problems.push("tidegate.json: agent names must be unique");
   for (const a of agents) {
@@ -128,10 +130,69 @@ export function parseConfig(text) {
     if (replayOk && (!Number.isInteger(gate.min_inputs) || gate.min_inputs < 1 || gate.min_inputs > gate.replay)) problems.push('tidegate.json: gate "min_inputs" is how many past inputs the gate needs before it decides, 1 to "replay"');
     if (typeof gate.tolerance !== "number" || gate.tolerance < 0 || gate.tolerance > 1) problems.push('tidegate.json: gate "tolerance" is a number from 0 to 1');
     for (const g of gate.agents ?? []) if (!agents.some((a) => a.name === g)) problems.push(`tidegate.json: gate names agent "${g}", which is not in "agents"`);
+    gate.probe = parseProbe(raw.gate.probe, problems);
+    gate.compare = raw.gate.compare ?? null;
+    if (gate.compare != null && (typeof gate.compare !== "string" || !gate.compare.trim())) problems.push('tidegate.json: gate "compare" is the question a judge answers about two outputs, e.g. "Which reply would the customer rather get?"');
   } else if (raw.gate != null && raw.gate !== false) problems.push('tidegate.json: "gate" is true, or {"replay": 10, "replay_failed": 5, "agents": [...], "tolerance": 0}');
   const image = raw.image == null ? null : String(raw.image);
   const judge = raw.judge == null ? null : parseJudge(raw.judge, agents, problems);
+  if (gate?.compare && !judge) problems.push('tidegate.json: gate "compare" asks the judge, so it needs a "judge" with a provider');
   return { config: { agents, state, checks: (raw.checks ?? []).map(String), gate, image, judge }, problems };
+}
+
+const RULE_EXAMPLE = '{"short": {"path": "reply", "max_length": 600}}';
+
+/**
+ * An agent's "expect": rules Tidegate checks on every output, each an eval named expect.<name>.
+ * A rule: { path (dot path into the output; "" for all of it), required (default true), max_length,
+ * min_length (characters, or items of a list), one_of [values], matches, not_matches (regex, any case) }.
+ */
+function parseExpect(expect, where, problems) {
+  if (expect == null) return null;
+  if (typeof expect !== "object" || Array.isArray(expect)) {
+    problems.push(`${where}: "expect" maps a name to a rule, e.g. ${RULE_EXAMPLE}`);
+    return null;
+  }
+  const rules = {};
+  for (const [name, r] of Object.entries(expect)) {
+    const at = `${where}: expect "${name}"`;
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) problems.push(`${at}: names are letters, digits, - and _`);
+    if (!r || typeof r !== "object" || Array.isArray(r)) { problems.push(`${at} is a rule, e.g. ${RULE_EXAMPLE}`); continue; }
+    unknownKeys(r, "rule", at, problems);
+    if (typeof (r.path ?? "") !== "string") problems.push(`${at}: "path" is a dot path into the output, e.g. "reply" or "draft.subject"`);
+    for (const k of ["max_length", "min_length"]) if (r[k] != null && !(Number.isInteger(r[k]) && r[k] >= 0)) problems.push(`${at}: "${k}" is a whole number`);
+    if (r.one_of != null && !(Array.isArray(r.one_of) && r.one_of.length)) problems.push(`${at}: "one_of" lists the allowed values`);
+    for (const k of ["matches", "not_matches"]) {
+      if (r[k] == null) continue;
+      try { new RegExp(r[k], "i"); } catch { problems.push(`${at}: "${k}" is not a valid regular expression`); }
+    }
+    if (![r.max_length, r.min_length, r.one_of, r.matches, r.not_matches].some((x) => x != null) && r.required == null) problems.push(`${at}: says nothing to check; add max_length, min_length, one_of, matches, not_matches or required`);
+    rules[name] = { path: r.path ?? "", required: r.required !== false, max_length: r.max_length ?? null, min_length: r.min_length ?? null,
+      one_of: r.one_of ?? null, matches: r.matches ?? null, not_matches: r.not_matches ?? null };
+  }
+  return Object.keys(rules).length ? rules : null;
+}
+
+const PROBE_EXAMPLE = '{"same": ["label"], "field": "ticket", "kinds": ["repeat", "noise", "injection"]}';
+
+/**
+ * gate "probe": rerun each replayed input as probes, and check that the fields in "same" do not change.
+ * kinds: repeat (same input again), noise (unrelated text added to "field"), case (field in capitals),
+ * injection (an instruction hidden in "field"; the output must not obey it). field is a dot path into the input.
+ */
+function parseProbe(p, problems) {
+  if (p == null) return null;
+  const where = 'tidegate.json: gate "probe"';
+  if (typeof p !== "object" || Array.isArray(p)) { problems.push(`${where} is ${PROBE_EXAMPLE}`); return null; }
+  unknownKeys(p, "probe", where, problems);
+  const kinds = p.kinds ?? ["repeat"];
+  const same = p.same ?? [];
+  if (!Array.isArray(kinds) || !kinds.length || kinds.some((k) => !["repeat", "noise", "case", "injection"].includes(k))) problems.push(`${where}: "kinds" lists repeat, noise, case or injection`);
+  if (!Array.isArray(same) || same.some((x) => typeof x !== "string")) problems.push(`${where}: "same" lists output fields that must not change, e.g. ["label"]`);
+  const changes = Array.isArray(kinds) && kinds.some((k) => k !== "repeat");
+  if (changes && typeof p.field !== "string") problems.push(`${where}: "field" names the input text that noise, case and injection change, e.g. "ticket"`);
+  if (Array.isArray(kinds) && kinds.some((k) => k !== "injection") && Array.isArray(same) && !same.length) problems.push(`${where}: "same" is needed for repeat, noise and case; it names the output fields that must not change`);
+  return { same: Array.isArray(same) ? same : [], field: p.field ?? null, kinds: Array.isArray(kinds) ? kinds : [] };
 }
 
 const ON_EXAMPLE = '{"github": {"events": ["pull_request_review"], "secret": "GITHUB_WEBHOOK_SECRET"}}';

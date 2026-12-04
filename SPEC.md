@@ -193,6 +193,29 @@ moves production off the version the gate compared against, so a manual promote 
 Gate replays are kept out of the scorecard. Replays are never reviewed and never trigger `then` agents;
 an agent that acts in the world itself should check `TIDEGATE_TRIGGER=replay`.
 
+### Evals for agents with no measurable outcome (built 2026-12-04)
+For agents whose output has no pass/fail signal (replies, outreach, applications), the gate gets evals
+that do not come from the agent. User guide: [docs/evals.md](docs/evals.md).
+
+- `expect` (per agent): rules Tidegate checks on every output, as `expect.<name>` evals. Each run is
+  checked by its own version's rules, so a rule the candidate drops fails closed.
+- `gate.compare`: after the replays, the Worker queues one run of kind `compare` holding the pairs (input,
+  candidate output, live output, evals left out). The runner asks the judge twice per pair, in both orders,
+  and a side wins only when both orders agree. Blocked when live wins exceed candidate wins by more than
+  `tolerance` x pairs; a judge error blocks. It runs on the runner because the judge may be a local server.
+- `gate.probe`: each recent input is also rerun on both versions as `repeat`, `noise`, `case` or
+  `injection` probes. The verdict maps probe run ids to the replay they vary; `probe.<kind>` passes when
+  the fields in `same` match and the injected marker is not repeated.
+- Pins (table `pins`): inputs a person pinned are replayed in every gate as their own group.
+- Edit size: for corrected runs, the word-level edit distance between the agent's output and the person's
+  correction, over the longer one; approved runs count 0. Scorecard field `edit`.
+- Outcomes (table `outcomes`): reported later per run. Scorecard fields `outcomes`, `outcome_good`,
+  `judge_vs_outcome`, `review_vs_outcome`.
+- `tidegate suggest-evals`: groups review notes by shared words into judge questions to paste.
+
+Both tables are created by `CREATE TABLE IF NOT EXISTS`, which `tidegate dev` applies at every start, so
+an existing database gains them without a migration. No existing table changed.
+
 ## Isolation
 `tidegate runner --isolate docker` runs every check and agent run in a container: the project's own
 `Dockerfile` if it has one, else tidegate.json `"image"` or a Python or Node base with the project's

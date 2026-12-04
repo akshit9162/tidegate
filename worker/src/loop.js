@@ -6,8 +6,9 @@
 //     not themselves a revision;
 //   - evals the agent reports in its output as {"evals": {"name": true | 0.8 | {"pass": true, "score": 0.8}}}.
 // Replays (trigger 'replay') are counted apart from live runs, so a candidate is compared on the same inputs.
+import { compareTotals, editSize, probeInput, withExpect, withProbes } from "./evals.js";
 import { queueRun } from "./runner.js";
-import { HttpError } from "./util.js";
+import { HttpError, newId, now } from "./util.js";
 
 const DECIDED = ["approved", "corrected", "revised", "rejected"];
 const SOURCE_TRIGGERS = ["http", "manual", "schedule", "review", "github"];
@@ -43,6 +44,27 @@ export function judgeAgreement(runs) {
   }
   return { n, rate: rate(agree, n) };
 }
+
+/** How often a signal agrees with the outcome that arrived later (good or bad), over runs that have both. */
+function outcomeAgreement(runs, says) {
+  let n = 0, agree = 0;
+  for (const r of runs) {
+    const s = r.outcome == null ? null : says(r);
+    if (s == null) continue;
+    n++;
+    if (s === (r.outcome === 1)) agree++;
+  }
+  return { n, rate: rate(agree, n) };
+}
+
+const judgeSays = (r) => (r.judge && !r.judge.error ? Object.values(r.judge.results).every((x) => x.pass !== false) : null);
+const reviewSays = (r) => (DECIDED.includes(r.review) || r.review === "auto" ? ["approved", "auto"].includes(r.review) : null);
+
+/** Mean of the edit sizes, or null; an approved run counts as 0 (taken as is). */
+const meanEdit = (rs) => {
+  const xs = rs.map((r) => r.edit).filter((x) => x != null);
+  return xs.length ? Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 1000) / 1000 : null;
+};
 
 function evalEntries(output) {
   const evals = output && typeof output === "object" ? output.evals : null;
@@ -102,6 +124,11 @@ export function scorecard(runs) {
       median_seconds: median(rs.filter((r) => r.started_at && r.ended_at).map((r) => r.ended_at - r.started_at)),
       median_tokens: median(rs.filter((r) => r.tokens != null).map((r) => r.tokens)),
       judge_agreement: judgeAgreement(rs),
+      edit: meanEdit(rs),
+      outcomes: rs.filter((r) => r.outcome != null).length,
+      outcome_good: rate(rs.filter((r) => r.outcome === 1).length, rs.filter((r) => r.outcome != null).length),
+      judge_vs_outcome: outcomeAgreement(rs, judgeSays),
+      review_vs_outcome: outcomeAgreement(rs, reviewSays),
       evals: Object.fromEntries(Object.entries(evals).map(([name, e]) => [name, {
         n: e.n, pass_rate: rate(e.passed, e.judged), mean: e.scores.length ? Math.round((e.scores.reduce((a, b) => a + b, 0) / e.scores.length) * 1000) / 1000 : null,
       }])),
@@ -111,16 +138,37 @@ export function scorecard(runs) {
 
 export async function loadScorecard(env, project, agent) {
   const rows = (await env.DB.prepare(
-    `SELECT r.kind, r.agent, r.trigger, r.version, r.status, r.output, r.review, r.parent, r.started_at, r.ended_at, r.judge, v.created_at AS version_at,
+    `SELECT r.kind, r.agent, r.trigger, r.version, r.status, r.output, r.review, r.corrected, r.parent, r.started_at, r.ended_at, r.judge, v.created_at AS version_at,
+       (SELECT o.good FROM outcomes o WHERE o.run = r.id) AS outcome,
        (SELECT SUM(COALESCE(c.input_tokens, 0) + COALESCE(c.output_tokens, 0)) FROM calls c WHERE c.run = r.id) AS tokens
      FROM runs r JOIN versions v ON v.id = r.version WHERE r.project = ? AND r.gate IS NULL ${agent ? "AND r.agent = ?" : ""} ORDER BY r.queued_at DESC LIMIT 2000`,
   ).bind(...(agent ? [project, agent] : [project])).all()).results;
   const order = new Map(rows.map((r) => [r.version, r.version_at]));
+  const rules = await expectRules(env, [...order.keys()]);
   return scorecard(rows.map((r) => {
     const judge = JSON.parse(r.judge ?? "null");
-    return { ...r, judge, output: withJudge(r.output == null ? null : JSON.parse(r.output), judge) };
+    const raw = r.output == null ? null : JSON.parse(r.output);
+    const edit = r.review === "approved" ? 0 : r.review === "corrected" && r.corrected ? editSize(withoutEvals(raw), withoutEvals(JSON.parse(r.corrected))) : null;
+    return { ...r, judge, edit, output: withExpect(withJudge(raw, judge), rules.get(r.version)?.[r.agent]) };
   }))
     .sort((a, b) => (order.get(b.version) ?? 0) - (order.get(a.version) ?? 0) || a.agent.localeCompare(b.agent) || a.kind.localeCompare(b.kind));
+}
+
+const withoutEvals = (o) => {
+  if (!o || typeof o !== "object" || Array.isArray(o)) return o;
+  const { evals: _e, confidence: _c, review: _r, ...rest } = o;
+  return rest;
+};
+
+/** Each version's expect rules per agent: Map version -> {agent: rules}. A run is checked by its own version's rules. */
+export async function expectRules(env, versions) {
+  const out = new Map();
+  for (const id of new Set(versions)) {
+    const v = await env.DB.prepare("SELECT config FROM versions WHERE id = ?").bind(id).first();
+    const agents = JSON.parse(v?.config ?? "{}").agents ?? [];
+    out.set(id, Object.fromEntries(agents.filter((a) => a.expect).map((a) => [a.name, a.expect])));
+  }
+  return out;
 }
 
 async function sources(env, project, agent, n) {
@@ -155,13 +203,26 @@ export async function replay(env, project, agent, version, last = 10) {
   return queued;
 }
 
+
 // ---- the deploy gate ----
 // A version deployed to go live, in a project whose tidegate.json has "gate", is not promoted straight away.
 // Tidegate reruns the last `replay` real inputs of each gated agent on the candidate and on the live version
 // side by side (runs tagged gate = candidate), and promotes only if the candidate is not worse on any
-// agent: ok rate and each eval's pass rate and mean, within `tolerance`. With `replay_failed`, it also
-// reruns that many older inputs that went wrong, judged as their own group, so fixing old failures cannot
-// hide a regression on recent inputs. A blocked candidate stays ready and can still be promoted by hand.
+// agent: ok rate and each eval's pass rate and mean, within `tolerance`. Inputs are judged in groups, so a
+// gain in one cannot hide a loss in another: recent inputs, older inputs that went wrong (`replay_failed`),
+// and inputs a person pinned. Optional on top: probes (each recent input rerun as is or changed in a way
+// that must not matter) and `compare` (a judge picks the better output of each pair). A blocked candidate
+// stays ready and can still be promoted by hand.
+//
+// The verdict, versions.gate: { status: replaying | passed | blocked | insufficient_data, against, inputs,
+//   runs, failed: [source run ids], pinned: [source run ids], probes: {probe run id: {kind, of}},
+//   probe_same, tolerance, judge, compare: null | {instructions, run}, agents: [...] }.
+
+async function pinnedSources(env, project, agent) {
+  return (await env.DB.prepare(
+    "SELECT r.id, r.input FROM pins p JOIN runs r ON r.id = p.run WHERE p.project = ? AND p.agent = ? AND r.input IS NOT NULL ORDER BY p.at DESC LIMIT 50",
+  ).bind(project, agent).all()).results;
+}
 
 /**
  * Queue the gate's replays. Returns false when no gated agent exists in the live version (nothing to compare,
@@ -184,37 +245,54 @@ export async function startGate(env, project, candidate, config, production) {
     }), candidate).run();
     return true;
   }
-  let queued = 0;
-  const failed = [];
+  const probe = config.gate.probe;
+  let queued = 0, inputs = 0;
+  const failed = [], pinned = [], probes = {};
   for (const agent of names) {
-    const recent = recentOf[agent];
-    const wrong = config.gate.replay_failed ? await failedSources(env, project, agent, config.gate.replay_failed, new Set(recent.map((s) => s.id))) : [];
+    const pins = await pinnedSources(env, project, agent);
+    const pinIds = new Set(pins.map((s) => s.id));
+    const recent = recentOf[agent].filter((s) => !pinIds.has(s.id));
+    const wrong = config.gate.replay_failed ? await failedSources(env, project, agent, config.gate.replay_failed, new Set([...recent, ...pins].map((s) => s.id))) : [];
     failed.push(...wrong.map((s) => s.id));
-    for (const s of [...recent, ...wrong]) {
+    pinned.push(...pins.map((s) => s.id));
+    const recentIds = new Set(recent.map((s) => s.id));
+    for (const s of [...recent, ...wrong, ...pins]) {
       const input = JSON.parse(s.input);
+      inputs++;
       for (const version of [candidate, production]) {
-        await queueRun(env, { project, agent, version, trigger: "replay", input, replayOf: s.id, gate: candidate });
+        const id = await queueRun(env, { project, agent, version, trigger: "replay", input, replayOf: s.id, gate: candidate });
         queued++;
+        if (!probe || !recentIds.has(s.id)) continue;
+        for (const kind of probe.kinds) {
+          const changed = probeInput(kind, input, probe.field);
+          if (changed == null) continue;
+          const p = await queueRun(env, { project, agent, version, trigger: "replay", input: changed, replayOf: s.id, gate: candidate });
+          probes[p] = { kind, of: id };
+          queued++;
+        }
       }
     }
   }
-  if (!queued) return false;
-  await env.DB.prepare("UPDATE versions SET gate = ? WHERE id = ?")
-    .bind(JSON.stringify({ status: "replaying", against: production, runs: queued, failed, tolerance: config.gate.tolerance, judge: config.judge?.gate === true }), candidate).run();
+  await env.DB.prepare("UPDATE versions SET gate = ? WHERE id = ?").bind(JSON.stringify({
+    status: "replaying", against: production, inputs, runs: queued, failed, pinned, probes, probe_same: probe?.same ?? [],
+    tolerance: config.gate.tolerance, judge: config.judge?.gate === true,
+    compare: config.gate.compare ? { instructions: config.gate.compare, run: null } : null,
+  }), candidate).run();
   return true;
 }
 
 /**
  * Compare the candidate's gate replays with the live version's. Pure, so it is unit tested. Runs whose
- * replay_of is in `failed` are the older inputs that went wrong: judged apart, with how many each side fixed.
+ * replay_of is in `failed` or `pinned` are judged as their own groups. `compare` is the side-by-side
+ * judge's result: { winners: [{agent, winner: cand | live | same}] } or { error }.
  */
-export function judgeGate(runs, candidate, tolerance = 0, failed = []) {
+export function judgeGate(runs, candidate, { tolerance = 0, failed = [], pinned = [], compare = null } = {}) {
   const side = (rs) => {
     const card = scorecard(rs.map((r) => ({ ...r, kind: "agent", trigger: "live" })))[0];
     return card ? { runs: card.runs, ok_rate: card.ok_rate, evals: card.evals } : { runs: 0, ok_rate: null, evals: {} };
   };
   const below = (a, b) => a != null && b != null && a < b - tolerance;
-  const compare = (rs, on) => {
+  const judge = (rs, on) => {
     const cand = side(rs.filter((r) => r.version === candidate));
     const live = side(rs.filter((r) => r.version !== candidate));
     const worse = [];
@@ -230,18 +308,29 @@ export function judgeGate(runs, candidate, tolerance = 0, failed = []) {
     }
     return { cand, live, worse };
   };
-  const wrong = new Set(failed);
+  const wrong = new Set(failed), pins = new Set(pinned);
   const agents = [];
   for (const agent of [...new Set(runs.map((r) => r.agent))].sort()) {
     const mine = runs.filter((r) => r.agent === agent);
-    const recent = compare(mine.filter((r) => !wrong.has(r.replay_of)), "");
+    const recent = judge(mine.filter((r) => !wrong.has(r.replay_of) && !pins.has(r.replay_of)), "");
     const entry = { agent, candidate: recent.cand, live: recent.live, worse: recent.worse };
     const old = mine.filter((r) => wrong.has(r.replay_of));
     if (old.length) {
-      const f = compare(old, " on inputs that went wrong before");
+      const f = judge(old, " on inputs that went wrong before");
       const fixed = (pick) => old.filter((r) => pick(r.version) && !wentWrong(r)).length;
       entry.failed = { inputs: new Set(old.map((r) => r.replay_of)).size, fixed: fixed((v) => v === candidate), live_fixed: fixed((v) => v !== candidate) };
       entry.worse.push(...f.worse);
+    }
+    const pinnedRuns = mine.filter((r) => pins.has(r.replay_of));
+    if (pinnedRuns.length) {
+      entry.pinned = { inputs: new Set(pinnedRuns.map((r) => r.replay_of)).size };
+      entry.worse.push(...judge(pinnedRuns, " on pinned inputs").worse);
+    }
+    if (compare?.error) entry.worse.push(`the side-by-side judge could not answer: ${compare.error}`);
+    else if (compare) {
+      const t = compareTotals(compare.winners.filter((w) => w.agent === agent).map((w) => w.winner), tolerance);
+      entry.compare = t;
+      if (t.lost) entry.worse.push(`side by side, the judge preferred the live version on ${t.live} of ${t.pairs} inputs and this one on ${t.cand}`);
     }
     agents.push(entry);
   }
@@ -250,24 +339,58 @@ export function judgeGate(runs, candidate, tolerance = 0, failed = []) {
 
 const pctText = (x) => (x == null ? "-" : `${Math.round(x * 100)}%`);
 
+/** The pairs the side-by-side judge compares: inputs where both versions' first replay finished ok. */
+function comparePairs(runs, candidate, probes) {
+  const firsts = runs.filter((r) => r.kind === "agent" && !probes[r.id] && r.status === "ok");
+  const pairs = [];
+  for (const c of firsts.filter((r) => r.version === candidate)) {
+    const l = firsts.find((r) => r.version !== candidate && r.replay_of === c.replay_of && r.agent === c.agent);
+    if (l) pairs.push({ agent: c.agent, replay_of: c.replay_of, input: JSON.parse(c.input ?? "null"), cand: withoutEvals(JSON.parse(c.output ?? "null")), live: withoutEvals(JSON.parse(l.output ?? "null")) });
+  }
+  return pairs;
+}
+
 /**
- * Settle every gate whose replays have all finished. Safe to call any number of times: the verdict is
- * written by one conditional UPDATE from 'replaying', and promotion only moves production off the version
- * the gate compared against, so a person who promoted something else meanwhile is not overridden.
+ * Settle every gate whose replays have all finished. Safe to call any number of times: each step is one
+ * conditional UPDATE on the gate as read, so concurrent callers queue the comparison once and write the
+ * verdict once, and promotion only moves production off the version the gate compared against, so a person
+ * who promoted something else meanwhile is not overridden.
  */
 export async function settleGates(env, only = null) {
   const open = (await env.DB.prepare(`SELECT id, project, gate FROM versions WHERE gate LIKE '%"status":"replaying"%' ${only ? "AND id = ?" : ""}`)
     .bind(...(only ? [only] : [])).all()).results;
   for (const v of open) {
-    const runs = (await env.DB.prepare("SELECT agent, version, status, output, judge, replay_of FROM runs WHERE gate = ?").bind(v.id).all()).results;
+    const runs = (await env.DB.prepare("SELECT id, kind, agent, version, status, input, output, judge, replay_of FROM runs WHERE gate = ?").bind(v.id).all()).results;
     if (runs.some((r) => ["queued", "running"].includes(r.status))) continue;
     const gate = JSON.parse(v.gate);
+    const probes = gate.probes ?? {};
+    if (gate.compare && !gate.compare.run) {
+      const pairs = comparePairs(runs, v.id, probes);
+      const id = newId();
+      const next = JSON.stringify({ ...gate, compare: { ...gate.compare, run: pairs.length ? id : "none" } });
+      const won = await env.DB.prepare("UPDATE versions SET gate = ? WHERE id = ? AND gate = ?").bind(next, v.id, v.gate).run();
+      if (won.meta.changes && pairs.length) {
+        await env.DB.prepare("INSERT INTO runs (id, project, kind, trigger, version, status, input, queued_at, gate) VALUES (?, ?, 'compare', 'replay', ?, 'queued', ?, ?, ?)")
+          .bind(id, v.project, v.id, JSON.stringify({ instructions: gate.compare.instructions, pairs }), now(), v.id).run();
+      }
+      if (won.meta.changes && !pairs.length) await settleGates(env, v.id);
+      continue;
+    }
+    let compare = null;
+    if (gate.compare) {
+      const c = runs.find((r) => r.id === gate.compare.run);
+      const out = c?.output ? JSON.parse(c.output) : null;
+      compare = !c ? { winners: [] } : c.status === "ok" && out?.winners ? { winners: out.winners } : { error: out?.error ?? `the comparison run ${c.status}` };
+    }
     // The judge's answers count only when tidegate.json asks ("judge": {"gate": true}).
     const outputOf = (r) => {
       const out = r.output == null ? null : JSON.parse(r.output);
       return gate.judge ? withJudge(out, JSON.parse(r.judge ?? "null")) : out;
     };
-    const verdict = { ...gate, ...judgeGate(runs.map((r) => ({ ...r, output: outputOf(r) })), v.id, gate.tolerance ?? 0, gate.failed ?? []) };
+    const rules = await expectRules(env, [v.id, gate.against]);
+    const agentRuns = withProbes(runs.filter((r) => r.kind === "agent").map((r) => ({ ...r, output: outputOf(r) })), probes, gate.probe_same ?? [])
+      .map((r) => ({ ...r, output: withExpect(r.output, rules.get(r.version)?.[r.agent]) }));
+    const verdict = { ...gate, ...judgeGate(agentRuns, v.id, { tolerance: gate.tolerance ?? 0, failed: gate.failed ?? [], pinned: gate.pinned ?? [], compare }) };
     const won = await env.DB.prepare("UPDATE versions SET gate = ? WHERE id = ? AND gate = ?").bind(JSON.stringify(verdict), v.id, v.gate).run();
     if (won.meta.changes && verdict.status === "passed") {
       await env.DB.prepare("UPDATE projects SET production = ? WHERE name = ? AND production = ?").bind(v.id, v.project, gate.against).run();

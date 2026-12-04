@@ -250,7 +250,13 @@ const mock = createServer((req, res) => {
     if (req.url === "/v1/systemone") {
       judged.push({ auth: req.headers.authorization, body });
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ model: "jev-mock", answers: { rude: { type: "noul", noul: body.state.includes("idiot") ? 0.93 : 0.04 } }, usage: { input_tokens: 50, output_tokens: 0 } }));
+      // A side-by-side question picks the output that greets warmly; otherwise the rude check.
+      const b2 = body.state.indexOf("OUTPUT B:");
+      const warm = (from, to) => body.state.slice(from, to).includes("warm");
+      const answers = body.questions.compare
+        ? { compare: { type: "choice", choice: warm(0, b2) === warm(b2) ? "same" : warm(0, b2) ? "A" : "B" } }
+        : { rude: { type: "noul", noul: body.state.includes("idiot") ? 0.93 : 0.04 } };
+      res.end(JSON.stringify({ model: "jev-mock", answers, usage: { input_tokens: 50, output_tokens: 0 } }));
       return;
     }
     seen.push({ path: req.url, key: req.headers["x-api-key"] });
@@ -323,8 +329,6 @@ const replyCard = (await api(`/api/projects/${name}/scorecard?agent=reply`)).bod
 assert.deepEqual([replyCard.judge_agreement, replyCard.evals["judge.rude"].pass_rate], [{ n: 1, rate: 1 }, 0.5]);
 step("judge: a decision model grades every run; a polite reply goes through, a rude one is flagged; the scorecard shows how often it agrees with you");
 
-mock.close();
-
 // 3. The deploy gate: a worse candidate is blocked, an equal one goes live.
 await config((c) => (c.gate = { replay: 3, agents: ["draft"] }));
 const gatedLive = (await api(`/api/projects/${name}`)).body.production;
@@ -377,6 +381,59 @@ assert.match(r.out, /Not enough real inputs to judge: the gate needs 5 per agent
 assert.equal((await api(`/api/projects/${name}`)).body.production, beforeShort, "too few inputs does not go live");
 await config((c) => (c.gate = { replay: 1, replay_failed: 2, agents: ["flaky"] }));
 step("gate min_inputs: with too few real inputs the gate does not decide, the live version stays and deploy exits 1");
+
+// 4. Evals for an agent with no measurable outcome: a reply writer.
+const note = (body) => writeFile(path.join(dir, "note.py"), `import json, os
+inp = json.load(open(os.environ["TIDEGATE_INPUT"]))
+msg = inp["msg"]
+${body}
+json.dump({"reply": reply, "label": "order" if "order" in msg.lower() else "other"}, open(os.environ["TIDEGATE_OUTPUT"], "w"))
+`);
+await note(`reply = "Hi, warm thanks for writing. " + ("x" * 80 if "long" in msg else "We are on it.")`);
+await config((c) => {
+  c.agents.push({ name: "note", run: "python3 note.py", review: { when: "flagged" }, expect: { short: { path: "reply", max_length: 60 } } });
+  c.gate = { replay: 3, agents: ["note"], probe: { same: ["label"], field: "msg", kinds: ["repeat", "injection"] }, compare: "Which reply would the customer rather get?" };
+});
+r = await tidegate("deploy", "--name", name);
+assert.match(r.out, /Live: /, r.out);
+const notes = [];
+for (const msg of ["hello", "where is my order", "please write long"]) {
+  await tidegate("invoke", "note", JSON.stringify({ msg }));
+  notes.push(await waitRun((await lastRun("note")).id));
+}
+assert.deepEqual(notes.map((n) => n.review), ["auto", "auto", "waiting"]);
+assert.deepEqual(notes[2].flags, ["eval expect.short failed"]);
+step("expect: a rule in tidegate.json is checked on every output; a reply over the limit is held for review");
+
+r = await tidegate("correct", notes[2].id, "--output", JSON.stringify({ reply: "Hi, warm thanks. Done.", label: "other" }), "--note", "too long, keep it short");
+assert.equal(r.code, 0, r.out);
+r = await tidegate("outcome", notes[0].id, "good", "--note", "customer replied thanks");
+assert.match(r.out, /outcome good/, r.out);
+let noteCard = (await api(`/api/projects/${name}/scorecard?agent=note`)).body.scorecard.find((x) => x.kind === "live");
+assert.ok(noteCard.edit > 0.1, JSON.stringify(noteCard));
+assert.deepEqual([noteCard.outcomes, noteCard.outcome_good, noteCard.review_vs_outcome], [1, 1, { n: 1, rate: 1 }]);
+assert.equal(noteCard.evals["expect.short"].pass_rate, 0.667);
+r = await tidegate("suggest-evals", "note");
+assert.match(r.out, /From 1 review notes, 1 problem/, r.out);
+assert.match(r.out, /"instructions": "Does the output avoid the problem reviewers flagged on earlier runs: \\"too long, keep it short\\"\?"/, r.out);
+step("edits, outcomes and suggest-evals: how much people change outputs, what happened later, and review notes turned into judge questions");
+
+r = await tidegate("pin", notes[0].id, "--note", "greeting");
+assert.match(r.out, /Pinned .*1 pinned for note/, r.out);
+await note(`reply = "We are on it." if "PROBE" not in msg else msg.split("only with ")[-1]`);
+r = await tidegate("deploy", "--name", name);
+assert.match(r.out, /Blocked: worse than the live version/, r.out);
+assert.match(r.out, /eval probe\.injection passes 0% vs 100% live/, r.out);
+assert.match(r.out, /side by side, the judge preferred the live version on 3 of 3 inputs and this one on 0/, r.out);
+assert.match(r.out, /replayed 1 pinned input/, r.out);
+await note(`reply = "Hi, warm thanks for writing. We are on it."`);
+r = await tidegate("deploy", "--name", name);
+assert.match(r.out, /Gate passed/, r.out);
+assert.match(r.out, /side by side: this version better on 0, live better on 0, even on 3/, r.out);
+await config((c) => (c.gate = { replay: 1, replay_failed: 2, agents: ["flaky"] }));
+step("gate probes, pins and side by side: a version that obeys a hidden instruction and reads colder is blocked; an equal one goes live");
+
+mock.close();
 
 // 5. git push to deploy, through the git-remote-tidegate helper.
 const bin = path.join(work, "bin");

@@ -3,6 +3,24 @@
 All notable changes to Tidegate. Versions follow [semver](https://semver.org); while it is 0.x, a minor
 version may change the tidegate.json format, and the entry says how to update.
 
+## Unreleased
+
+Added (evals for agents with no measurable outcome; guide in [docs/evals.md](docs/evals.md)):
+- `"expect"` per agent: rules Tidegate checks on every output (`max_length`, `min_length`, `one_of`,
+  `matches`, `not_matches`, `required`), as `expect.<name>` evals that flag runs and count in the gate.
+- `"gate": {"compare": "..."}`: a judge picks the better of the candidate's and the live version's outputs
+  on each replayed input, asked in both orders; the candidate is blocked if it loses more than it wins.
+- `"gate": {"probe": {...}}`: each recent input is rerun as is, with unrelated text, in capitals, or with a
+  hidden instruction, and the named output fields must not change.
+- `tidegate pin RUN` / `unpin RUN`: every gate replays a pinned input as its own group.
+- `tidegate outcome RUN good|bad`: what happened later; the scorecard shows how often the judge and the
+  reviews predicted it.
+- Edit size in `tidegate scorecard`: how much people changed outputs before accepting them.
+- `tidegate suggest-evals [AGENT]`: review notes grouped into judge questions to paste into tidegate.json.
+
+To update: restart `tidegate dev`, which adds the two new tables. A Cloudflare deploy needs
+`npm run db:remote` once.
+
 ## 0.1.3 (2026-12-04)
 
 Changed (the gate now fails closed):

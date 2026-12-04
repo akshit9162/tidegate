@@ -172,6 +172,46 @@ async function review(env, request, id) {
   return json(await decide(env, r, decision, note, output));
 }
 
+/** What happened after a run, reported later: { good: true | false, note }. Reporting again replaces it. */
+async function outcome(env, request, id) {
+  const r = await ownedRun(env, request, id);
+  if (r.kind !== "agent" || r.trigger === "replay") throw new HttpError(400, `run ${id} is not a live agent run; outcomes are for runs that acted`);
+  const { good, note = "" } = await body(request);
+  if (typeof good !== "boolean") throw new HttpError(400, '"good" is true or false');
+  await env.DB.prepare("INSERT INTO outcomes (run, project, good, note, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (run) DO UPDATE SET good = excluded.good, note = excluded.note, at = excluded.at")
+    .bind(id, r.project, good ? 1 : 0, String(note).slice(0, 4000), now()).run();
+  return json({ run: id, outcome: good ? "good" : "bad" });
+}
+
+/** Pin a run's input so every gate replays it. A replay pins the real run it reran. */
+async function pin(env, request, id, on) {
+  const r = await ownedRun(env, request, id);
+  const source = r.replay_of ? await env.DB.prepare("SELECT * FROM runs WHERE id = ?").bind(r.replay_of).first() : r;
+  if (!source || source.kind !== "agent" || source.input == null) throw new HttpError(400, `run ${id} has no input to replay`);
+  if (!on) {
+    await env.DB.prepare("DELETE FROM pins WHERE run = ?").bind(source.id).run();
+    return json({ run: source.id, pinned: false });
+  }
+  const { note = "" } = await body(request).catch(() => ({}));
+  await env.DB.prepare("INSERT INTO pins (run, project, agent, note, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (run) DO UPDATE SET note = excluded.note")
+    .bind(source.id, source.project, source.agent, String(note).slice(0, 4000), now()).run();
+  const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM pins WHERE project = ? AND agent = ?").bind(source.project, source.agent).first();
+  return json({ run: source.id, agent: source.agent, pinned: true, pins: n.n });
+}
+
+/** Reviewers' notes on runs they rejected, revised or corrected, for turning into checks. */
+async function notes(env, request, name) {
+  await owner(env, request, name);
+  const agent = new URL(request.url).searchParams.get("agent");
+  const rows = (await env.DB.prepare(
+    `SELECT id AS run, agent, review, review_note AS note FROM runs WHERE project = ? AND review IN ('rejected', 'revised', 'corrected')
+     AND review_note IS NOT NULL AND review_note != '' ${agent ? "AND agent = ?" : ""} ORDER BY reviewed_at DESC LIMIT 500`,
+  ).bind(...(agent ? [name, agent] : [name])).all()).results;
+  const decided = await env.DB.prepare(`SELECT COUNT(*) AS n FROM runs WHERE project = ? AND review IN ('approved', 'rejected', 'revised', 'corrected') ${agent ? "AND agent = ?" : ""}`)
+    .bind(...(agent ? [name, agent] : [name])).first();
+  return json({ notes: rows, decided: decided.n });
+}
+
 async function runNow(env, request, name, agent) {
   const p = await owner(env, request, name);
   const v = p.production && (await env.DB.prepare("SELECT config FROM versions WHERE id = ?").bind(p.production).first());
@@ -203,6 +243,9 @@ export async function api(request, env, path) {
   if (method === "GET" && (x = m(/^\/api\/runs\/(\w+)$/))) return json(fullRun(await ownedRun(env, request, x[1])));
   if (method === "GET" && (x = m(/^\/api\/runs\/(\w+)\/files\/([^/]+)$/))) return runFile(env, request, x[1], decodeURIComponent(x[2]));
   if (method === "POST" && (x = m(/^\/api\/runs\/(\w+)\/review$/))) return review(env, request, x[1]);
+  if (method === "POST" && (x = m(/^\/api\/runs\/(\w+)\/outcome$/))) return outcome(env, request, x[1]);
+  if (["POST", "DELETE"].includes(method) && (x = m(/^\/api\/runs\/(\w+)\/pin$/))) return pin(env, request, x[1], method === "POST");
+  if (method === "GET" && (x = m(/^\/api\/projects\/([\w-]+)\/notes$/))) return notes(env, request, x[1]);
   if (method === "GET" && (x = m(/^\/api\/runs\/(\w+)\/calls$/))) {
     await ownedRun(env, request, x[1]);
     const calls = (await env.DB.prepare("SELECT id, provider, path, model, status, input_tokens, output_tokens, ms, at FROM calls WHERE run = ? ORDER BY at, id").bind(x[1]).all()).results;
