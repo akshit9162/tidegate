@@ -163,15 +163,31 @@ export async function replay(env, project, agent, version, last = 10) {
 // reruns that many older inputs that went wrong, judged as their own group, so fixing old failures cannot
 // hide a regression on recent inputs. A blocked candidate stays ready and can still be promoted by hand.
 
-/** Queue the gate's replays. Returns false when there is nothing to compare, so the caller promotes. */
+/**
+ * Queue the gate's replays. Returns false when no gated agent exists in the live version (nothing to compare,
+ * so the caller promotes). When a gated agent has fewer than `min_inputs` past inputs, the gate settles as
+ * insufficient_data at once: the candidate stays ready and does not go live without a person promoting it.
+ */
 export async function startGate(env, project, candidate, config, production) {
   const live = await env.DB.prepare("SELECT config FROM versions WHERE id = ?").bind(production).first();
   const liveAgents = new Set(JSON.parse(live?.config ?? "{}").agents?.map((a) => a.name) ?? []);
   const names = (config.gate.agents ?? config.agents.map((a) => a.name)).filter((n) => liveAgents.has(n));
+  if (!names.length) return false;
+  const recentOf = {};
+  for (const agent of names) recentOf[agent] = await sources(env, project, agent, config.gate.replay);
+  const need = config.gate.min_inputs ?? Math.min(3, config.gate.replay);
+  const short = names.filter((a) => recentOf[a].length < need);
+  if (short.length) {
+    await env.DB.prepare("UPDATE versions SET gate = ? WHERE id = ?").bind(JSON.stringify({
+      status: "insufficient_data", against: production, min_inputs: need,
+      agents: short.map((agent) => ({ agent, inputs: recentOf[agent].length })),
+    }), candidate).run();
+    return true;
+  }
   let queued = 0;
   const failed = [];
   for (const agent of names) {
-    const recent = await sources(env, project, agent, config.gate.replay);
+    const recent = recentOf[agent];
     const wrong = config.gate.replay_failed ? await failedSources(env, project, agent, config.gate.replay_failed, new Set(recent.map((s) => s.id))) : [];
     failed.push(...wrong.map((s) => s.id));
     for (const s of [...recent, ...wrong]) {
@@ -203,6 +219,9 @@ export function judgeGate(runs, candidate, tolerance = 0, failed = []) {
     const live = side(rs.filter((r) => r.version !== candidate));
     const worse = [];
     if (below(cand.ok_rate, live.ok_rate)) worse.push(`ok rate ${pctText(cand.ok_rate)} vs ${pctText(live.ok_rate)} live${on}`);
+    // An eval the live version reports and the candidate stopped reporting counts as worse: dropping a
+    // check must not be a way past the gate.
+    for (const name of Object.keys(live.evals)) if (!cand.evals[name]) worse.push(`eval ${name} missing (live reports it)${on}`);
     for (const [name, e] of Object.entries(cand.evals)) {
       const l = live.evals[name];
       if (!l) continue;

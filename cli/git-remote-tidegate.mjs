@@ -49,7 +49,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       try {
         const r = await deployCommit(src);
-        out(["ready", "gating"].includes(r.status) ? `ok ${dst}\n` : `error ${dst} ${r.status === "blocked" ? "blocked by the gate" : "not published"}\n`);
+        out(["ready", "gating"].includes(r.status) ? `ok ${dst}\n` : `error ${dst} ${r.status === "blocked" ? "blocked by the gate" : r.status === "insufficient_data" ? "too few real inputs for the gate" : "not published"}\n`);
       } catch (e) {
         say(`tidegate: ${e.message}`);
         out(`error ${dst} ${e.message.split("\n")[0]}\n`);

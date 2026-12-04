@@ -160,7 +160,7 @@ export async function deploy(dir, { name, promote = true, wait = true, replay = 
       await new Promise((res) => setTimeout(res, 3000));
     }
     if (r.gate) log(gateText(r.gate, start.version));
-    if (r.gate?.status === "blocked") return { project, ...r, status: "blocked" };
+    if (["blocked", "insufficient_data"].includes(r.gate?.status)) return { project, ...r, status: r.gate.status };
   }
   if (r.status === "ready" && promote && !r.live) log(`Ready, but not live: ${r.preview_url}\nShip it: tidegate promote ${start.version}`);
   else if (r.status === "ready") log(promote ? `Live: ${r.url}  (or ${r.path_url})\nThis version: ${r.preview_url}` : `Ready (not promoted): ${r.preview_url}`);
@@ -172,6 +172,11 @@ export async function deploy(dir, { name, promote = true, wait = true, replay = 
 
 export function gateText(gate, version) {
   if (gate.status === "replaying") return `Gate: still replaying real inputs on ${version} and the live version (${gate.against}).`;
+  if (gate.status === "insufficient_data") {
+    const few = gate.agents.map((a) => `${a.agent} has ${a.inputs}`).join(", ");
+    return `Not enough real inputs to judge: the gate needs ${gate.min_inputs} per agent and ${few}. The live version stays.\n`
+      + `  Invoke the agent on real inputs and deploy again, or ship it anyway: tidegate promote ${version}`;
+  }
   const n = Math.max(0, ...(gate.agents ?? []).map((a) => a.candidate.runs ?? 0));
   const inputs = n ? `${n} real input${n === 1 ? "" : "s"}` : "the same real inputs";
   const lines = [gate.status === "passed" ? `Gate passed: no worse than the live version on ${inputs}.`
@@ -663,7 +668,7 @@ async function main(argv) {
       const rp = flag("--replay");
       const replay = rp ? { agent: rp.split(":")[0], last: Number(rp.split(":")[1]) || 10 } : null;
       const r = await deploy(rest[0] ?? ".", { name, promote, replay });
-      if (["failed", "blocked"].includes(r.status)) process.exitCode = 1;
+      if (["failed", "blocked", "insufficient_data"].includes(r.status)) process.exitCode = 1;
       return;
     }
     case "status": {

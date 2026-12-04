@@ -1,6 +1,6 @@
 {
   "name": "tidegate",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Deploy AI agents. A worse version can't go live: every deploy replays real inputs and is blocked if it does worse.",
   "scripts": {
     "dev": "wrangler dev",

@@ -167,6 +167,7 @@ async function load() {
   if (reviews.length) needs.push(reviews.length + (reviews.length > 1 ? " results are" : " result is") + " waiting for your review, below.");
   const latest = p.versions[0];
   if (latest && latest.status === "failed") needs.push("The last deploy (" + latest.id + ") failed its checks: " + latest.problems[0]);
+  if (latest && latest.gate && latest.gate.status === "insufficient_data") needs.push("The gate had too few real inputs to judge " + latest.id + " (needs " + latest.gate.min_inputs + " per agent), so it did not go live. Promote it with tidegate promote " + latest.id + ".");
   if (latest && latest.gate && latest.gate.status === "blocked") needs.push("The gate kept " + latest.id + " from going live: " + latest.gate.agents.flatMap((a) => a.worse.map((w) => a.agent + " " + w)).join("; ") + ". Promote anyway with tidegate promote " + latest.id + ".");
   if (latest && latest.gate && latest.gate.status === "replaying") needs.push("Version " + latest.id + " is replaying past inputs next to the live version; it goes live if it does no worse.");
   const unset = [...new Set(p.agents.flatMap((j) => j.secrets))].filter((s) => !p.secrets.includes(s));

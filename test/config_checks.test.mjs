@@ -122,7 +122,7 @@ test("review.when, examples and gate are checked", () => {
   assert.deepEqual(ok.problems, []);
   assert.deepEqual(ok.config.agents[0].review, { then: null, when: "flagged", min_confidence: 0.5 });
   assert.deepEqual([ok.config.agents[0].examples, ok.config.agents[0].trace], [0, false]);
-  assert.deepEqual(ok.config.gate, { replay: 5, replay_failed: 0, agents: null, tolerance: 0 });
+  assert.deepEqual(ok.config.gate, { replay: 5, replay_failed: 0, agents: null, tolerance: 0, min_inputs: 3 });
   const bad = parseConfig(JSON.stringify({ agents: [{ name: "a", run: "x", review: { when: "sometimes", min_confidence: 2 }, examples: 99 }], gate: { replay: 0, agents: ["ghost"] } }));
   assert.equal(bad.problems.length, 5, bad.problems.join("\n"));
 });
@@ -152,6 +152,27 @@ test("the gate blocks a candidate that does worse than the live version on the s
   assert.equal(v.status, "blocked");
   assert.deepEqual(v.agents[0].worse, ["ok rate 50% vs 100% live", "eval short passes 0% vs 100% live", "eval len averages 3 vs 5 live"]);
   assert.equal(judgeGate([r("cand", "ok", { len: 4.6 }), r("live", "ok", { len: 5 })], "cand", 0.5).status, "passed", "within tolerance");
+});
+
+test("the gate fails closed: an eval the live version reports and the candidate dropped counts as worse", async () => {
+  const { judgeGate } = await import("../worker/src/loop.js");
+  const r = (version, evals) => ({ agent: "draft", version, status: "ok", output: { evals } });
+  const v = judgeGate([r("cand", { accuracy: true }), r("live", { accuracy: true, no_promises: true })], "cand");
+  assert.equal(v.status, "blocked");
+  assert.deepEqual(v.agents[0].worse, ["eval no_promises missing (live reports it)"]);
+  assert.equal(judgeGate([r("cand", { accuracy: true, extra: 1 }), r("live", { accuracy: true })], "cand").status, "passed", "a new eval is fine");
+});
+
+test("gate min_inputs: defaults to 3 (or replay when smaller), must be 1 to replay; too few inputs is its own verdict", async () => {
+  const { gateText } = await import("../cli/tidegate.mjs");
+  const cfg = (gate) => parseConfig(JSON.stringify({ agents: [{ name: "a", run: "x" }], gate }));
+  assert.equal(cfg({ replay: 1 }).config.gate.min_inputs, 1);
+  assert.equal(cfg({}).config.gate.min_inputs, 3);
+  assert.ok(cfg({ replay: 5, min_inputs: 6 }).problems.some((p) => /min_inputs/.test(p)));
+  assert.ok(cfg({ min_inputs: 0 }).problems.some((p) => /min_inputs/.test(p)));
+  const text = gateText({ status: "insufficient_data", against: "live1", min_inputs: 3, agents: [{ agent: "draft", inputs: 1 }] }, "cand1");
+  assert.match(text, /needs 3 per agent and draft has 1\. The live version stays/);
+  assert.match(text, /tidegate promote cand1/);
 });
 
 test("replay_failed: inputs that went wrong are judged apart, so fixing them cannot hide a regression", async () => {

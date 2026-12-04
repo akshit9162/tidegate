@@ -367,6 +367,17 @@ assert.match(r.out, /Gate passed/, r.out);
 assert.match(r.out, /went right on 1 of 1 inputs that went wrong before \(live 0\)/, r.out);
 step("gate replay_failed: older failed inputs are replayed as their own group; a fix that breaks a recent input is still blocked");
 
+// flaky has 2 real inputs; a gate that needs 5 cannot judge, so the candidate waits for a person.
+const beforeShort = (await api(`/api/projects/${name}`)).body.production;
+await config((c) => (c.gate = { replay: 5, min_inputs: 5, agents: ["flaky"] }));
+await writeFile(path.join(dir, "flaky.py"), (await readFile(path.join(dir, "flaky.py"), "utf8")) + "# unchanged behaviour\n");
+r = await tidegate("deploy", "--name", name);
+assert.equal(r.code, 1, r.out);
+assert.match(r.out, /Not enough real inputs to judge: the gate needs 5 per agent and flaky has 2\. The live version stays/, r.out);
+assert.equal((await api(`/api/projects/${name}`)).body.production, beforeShort, "too few inputs does not go live");
+await config((c) => (c.gate = { replay: 1, replay_failed: 2, agents: ["flaky"] }));
+step("gate min_inputs: with too few real inputs the gate does not decide, the live version stays and deploy exits 1");
+
 // 5. git push to deploy, through the git-remote-tidegate helper.
 const bin = path.join(work, "bin");
 await mkdir(bin);

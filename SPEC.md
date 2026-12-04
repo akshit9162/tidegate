@@ -176,6 +176,18 @@ that went wrong before (live 0)"): the gate shows a change fixes what failed and
 worked. Fixing is reported, not required. Without an eval or a judge question, a person's rejection
 cannot be rechecked, so a run that does not fail counts as right.
 
+The gate fails closed (built 2026-12-04). An eval the live version reports that the candidate no longer
+reports counts as worse ("eval no_promises missing (live reports it)"), so dropping a check is not a
+way past the gate; a new eval is fine. And when a gated agent has fewer than `"min_inputs"` past
+inputs (3 by default, or `replay` when smaller), the gate does not decide: the verdict is
+`insufficient_data`, the candidate stays ready, the live version stays and `tidegate deploy` exits 1:
+
+    Not enough real inputs to judge: the gate needs 3 per agent and draft has 1. The live version stays.
+      Invoke the agent on real inputs and deploy again, or ship it anyway: tidegate promote v2
+
+A first deploy (no live version) and a gated agent the live version does not have yet still go live,
+since there is nothing to compare against.
+
 `tidegate promote` still overrides. The verdict is written by one conditional UPDATE, and promotion only
 moves production off the version the gate compared against, so a manual promote in the meantime wins.
 Gate replays are kept out of the scorecard. Replays are never reviewed and never trigger `then` agents;

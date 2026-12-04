@@ -3,6 +3,17 @@
 All notable changes to Tidegate. Versions follow [semver](https://semver.org); while it is 0.x, a minor
 version may change the tidegate.json format, and the entry says how to update.
 
+## 0.1.3 (2026-12-04)
+
+Changed (the gate now fails closed):
+- An eval that the live version reports and the candidate no longer reports counts as worse. Before, a
+  candidate could pass by not reporting a check.
+- A gated agent with fewer real inputs than `"gate": {"min_inputs": N}` (3 by default, or `replay` when
+  smaller) gets the verdict `insufficient_data`: the candidate stays ready, the live version stays, and
+  `tidegate deploy` and `git push` fail. Before, the gate compared whatever inputs there were, and with
+  none at all it promoted. To update: invoke the agent on a few real inputs before the next gated deploy,
+  lower `min_inputs`, or `tidegate promote` the version by hand.
+
 ## 0.1.2 (2026-12-02)
 
 Added:

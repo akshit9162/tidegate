@@ -58,10 +58,15 @@ Blocked: worse than the live version on 2 real inputs. The live version stays.
 - Compares **evals, judge answers and errors**
 - Goes live **only if no worse**
 - Optionally reruns **old failures** as their own group
+- **Fails closed**: a dropped eval counts as worse; too few inputs means no decision
 
 </td>
 </tr>
 </table>
+
+Limits, said plainly: the gate compares small samples, so it catches large regressions, not small
+ones; and replays rerun the agent for real, so an agent with side effects must check
+`TIDEGATE_TRIGGER=replay`. See [where Tidegate is behind](docs/comparisons.md#where-tidegate-is-behind).
 
 ## How it fits together
 
