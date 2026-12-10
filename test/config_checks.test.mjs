@@ -163,6 +163,19 @@ test("the gate fails closed: an eval the live version reports and the candidate 
   assert.equal(judgeGate([r("cand", { accuracy: true, extra: 1 }), r("live", { accuracy: true })], "cand").status, "passed", "a new eval is fine");
 });
 
+test("an eval the candidate still defines but no replay reached is not compared, and is not worse", async () => {
+  const { judgeGate } = await import("../worker/src/loop.js");
+  const r = (version, evals) => ({ agent: "fix", version, status: "ok", output: { evals } });
+  // Live replied on one input (reporting `confident`); the candidate skipped every input.
+  const runs = [r("cand", { valid: true }), r("live", { valid: true, confident: true }), r("cand", { valid: true }), r("live", { valid: true })];
+  const kept = judgeGate(runs, "cand", { defined: new Set(["valid", "confident"]) });
+  assert.equal(kept.status, "passed");
+  assert.deepEqual(kept.agents[0].unreached, ["confident"]);
+  const dropped = judgeGate(runs, "cand", { defined: new Set(["valid"]) });
+  assert.equal(dropped.status, "blocked");
+  assert.deepEqual(dropped.agents[0].worse, ["eval confident missing (live reports it)"]);
+});
+
 test("gate min_inputs: defaults to 3 (or replay when smaller), must be 1 to replay; too few inputs is its own verdict", async () => {
   const { gateText } = await import("../cli/tidegate.mjs");
   const cfg = (gate) => parseConfig(JSON.stringify({ agents: [{ name: "a", run: "x" }], gate }));
@@ -284,4 +297,20 @@ test("a misspelt key is a problem, not silently ignored", () => {
   assert.ok(problems.some((p) => /agents\[0\]: unknown key "reveiw"; did you mean "review"\?/.test(p)), problems.join("\n"));
   assert.ok(problems.some((p) => /unknown key "gaet"; did you mean "gate"\?/.test(p)), problems.join("\n"));
   assert.deepEqual(parseConfig(JSON.stringify({ $schema: "x", agents: [{ name: "a", run: "x" }] })).problems, []);
+});
+
+test("namesInVersion finds eval names as whole words in a version's text files", async () => {
+  const { namesInVersion } = await import("../worker/src/versions.js");
+  const blobs = {
+    a: "evals.confident = verdict.confidence >= 0.8;\nevals.no_stray_edits = stray === '';",
+    b: '{"agents": [{"name": "fix"}], "judge": {"questions": [{"name": "tone_ok"}]}}',
+    c: "binary-ish confident",
+  };
+  const files = { "fix.mjs": "a", "tidegate.json": "b", "logo.png": "c" };
+  const obj = (v) => ({ json: async () => v, text: async () => v });
+  const env = { FILES: { get: async (key) => (key.startsWith("versions/") ? obj(files) : obj(blobs[key.slice(6)])) } };
+  const found = await namesInVersion(env, "v-names-test", ["confident", "no_stray_edits", "tone_ok", "reply_allowed", "stray"]);
+  assert.deepEqual([...found].sort(), ["confident", "no_stray_edits", "stray", "tone_ok"]);
+  const none = await namesInVersion(env, "v-names-test", ["confidence_x"]);
+  assert.equal(none.size, 0);
 });

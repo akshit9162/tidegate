@@ -178,7 +178,9 @@ cannot be rechecked, so a run that does not fail counts as right.
 
 The gate fails closed (built 2026-12-04). An eval the live version reports that the candidate no longer
 reports counts as worse ("eval no_promises missing (live reports it)"), so dropping a check is not a
-way past the gate; a new eval is fine. And when a gated agent has fewer than `"min_inputs"` past
+way past the gate; a new eval is fine. An eval the candidate's files still name (as a whole word in its
+code or config) is not dropped: the replayed inputs just never reached it, as when an agent reports some
+evals only on one path. The verdict lists it as "not compared" and it does not block (built 2026-12-10). And when a gated agent has fewer than `"min_inputs"` past
 inputs (3 by default, or `replay` when smaller), the gate does not decide: the verdict is
 `insufficient_data`, the candidate stays ready, the live version stays and `tidegate deploy` exits 1:
 

@@ -197,6 +197,7 @@ export function gateText(gate, version) {
     if (a.pinned) lines.push(`    replayed ${a.pinned.inputs} pinned input${a.pinned.inputs === 1 ? "" : "s"}`);
     if (a.compare?.pairs) lines.push(`    side by side: this version better on ${a.compare.cand}, live better on ${a.compare.live}, even on ${a.compare.same}`);
     for (const w of a.worse) lines.push(`    worse: ${w}`);
+    if (a.unreached?.length) lines.push(`    not compared: ${a.unreached.join(", ")} (this version still has ${a.unreached.length === 1 ? "the check" : "these checks"}; no replay reached ${a.unreached.length === 1 ? "it" : "them"})`);
   }
   if (gate.status !== "passed") lines.push(`  Ship it anyway: tidegate promote ${version}`);
   return lines.join("\n");

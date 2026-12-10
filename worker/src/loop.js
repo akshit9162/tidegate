@@ -8,6 +8,7 @@
 // Replays (trigger 'replay') are counted apart from live runs, so a candidate is compared on the same inputs.
 import { compareTotals, editSize, probeInput, withExpect, withProbes, withScenario } from "./evals.js";
 import { queueRun } from "./runner.js";
+import { namesInVersion } from "./versions.js";
 import { SCENARIO_PREFIX } from "./config.js";
 import { HttpError, newId, now } from "./util.js";
 
@@ -298,7 +299,7 @@ export async function startGate(env, project, candidate, config, production, sce
  * replay_of is in `failed` or `pinned` are judged as their own groups. `compare` is the side-by-side
  * judge's result: { winners: [{agent, winner: cand | live | same}] } or { error }.
  */
-export function judgeGate(runs, candidate, { tolerance = 0, failed = [], pinned = [], compare = null } = {}) {
+export function judgeGate(runs, candidate, { tolerance = 0, failed = [], pinned = [], compare = null, defined = null } = {}) {
   const side = (rs) => {
     const card = scorecard(rs.map((r) => ({ ...r, kind: "agent", trigger: "live" })))[0];
     return card ? { runs: card.runs, ok_rate: card.ok_rate, evals: card.evals } : { runs: 0, ok_rate: null, evals: {} };
@@ -310,15 +311,22 @@ export function judgeGate(runs, candidate, { tolerance = 0, failed = [], pinned 
     const worse = [];
     if (below(cand.ok_rate, live.ok_rate)) worse.push(`ok rate ${pctText(cand.ok_rate)} vs ${pctText(live.ok_rate)} live${on}`);
     // An eval the live version reports and the candidate stopped reporting counts as worse: dropping a
-    // check must not be a way past the gate.
-    for (const name of Object.keys(live.evals)) if (!cand.evals[name]) worse.push(`eval ${name} missing (live reports it)${on}`);
+    // check must not be a way past the gate. When the candidate's files still name the eval, the check is
+    // there and these inputs just never reached it (an agent reports some evals only on some paths), so
+    // it is listed as not compared instead. `defined` is that set of names; without it, fail closed.
+    const unreached = [];
+    for (const name of Object.keys(live.evals)) {
+      if (cand.evals[name]) continue;
+      if (defined?.has(name)) unreached.push(name);
+      else worse.push(`eval ${name} missing (live reports it)${on}`);
+    }
     for (const [name, e] of Object.entries(cand.evals)) {
       const l = live.evals[name];
       if (!l) continue;
       if (below(e.pass_rate, l.pass_rate)) worse.push(`eval ${name} passes ${pctText(e.pass_rate)} vs ${pctText(l.pass_rate)} live${on}`);
       if (below(e.mean, l.mean)) worse.push(`eval ${name} averages ${e.mean} vs ${l.mean} live${on}`);
     }
-    return { cand, live, worse };
+    return { cand, live, worse, unreached };
   };
   const wrong = new Set(failed), pins = new Set(pinned);
   const agents = [];
@@ -327,6 +335,7 @@ export function judgeGate(runs, candidate, { tolerance = 0, failed = [], pinned 
     const isScenario = (r) => r.replay_of?.startsWith(SCENARIO_PREFIX);
     const recent = judge(mine.filter((r) => !wrong.has(r.replay_of) && !pins.has(r.replay_of) && !isScenario(r)), "");
     const entry = { agent, candidate: recent.cand, live: recent.live, worse: recent.worse };
+    if (recent.unreached.length) entry.unreached = recent.unreached;
     const old = mine.filter((r) => wrong.has(r.replay_of));
     if (old.length) {
       const f = judge(old, " on inputs that went wrong before");
@@ -418,7 +427,9 @@ export async function settleGates(env, only = null) {
         const sc = r.replay_of?.startsWith(SCENARIO_PREFIX) && gate.scenarios?.[r.agent]?.[r.replay_of.slice(SCENARIO_PREFIX.length)];
         return sc ? { ...r, output: withScenario(r.output, { name: r.replay_of.slice(SCENARIO_PREFIX.length), ...sc }, callsOf.get(r.id) ?? []) } : r;
       });
-    const verdict = { ...gate, ...judgeGate(agentRuns, v.id, { tolerance: gate.tolerance ?? 0, failed: gate.failed ?? [], pinned: gate.pinned ?? [], compare }) };
+    const evalNames = [...new Set(agentRuns.filter((r) => r.version !== v.id).flatMap((r) => Object.keys(r.output?.evals ?? {})))];
+    const defined = await namesInVersion(env, v.id, evalNames);
+    const verdict = { ...gate, ...judgeGate(agentRuns, v.id, { tolerance: gate.tolerance ?? 0, failed: gate.failed ?? [], pinned: gate.pinned ?? [], compare, defined }) };
     const won = await env.DB.prepare("UPDATE versions SET gate = ? WHERE id = ? AND gate = ?").bind(JSON.stringify(verdict), v.id, v.gate).run();
     if (won.meta.changes && verdict.status === "passed") {
       await env.DB.prepare("UPDATE projects SET production = ? WHERE name = ? AND production = ?").bind(v.id, v.project, gate.against).run();

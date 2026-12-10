@@ -16,6 +16,25 @@ export async function versionFiles(env, id) {
   return fileCache.get(id);
 }
 
+const TEXT_FILE = /\.(m?js|cjs|ts|tsx|py|rb|go|rs|sh|json|ya?ml|toml|md|txt)$/;
+
+/**
+ * Which of `names` appear as whole words in a version's text files. The gate uses it to tell an eval a
+ * version dropped (its name is gone from the code and config) from one the replayed inputs never reached.
+ */
+export async function namesInVersion(env, id, names) {
+  const found = new Set();
+  if (!names.length) return found;
+  const files = await versionFiles(env, id);
+  const patterns = names.map((n) => [n, new RegExp(`(^|[^\\w])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w]|$)`)]);
+  for (const [path, sha] of files) {
+    if (!TEXT_FILE.test(path) || found.size === names.length) continue;
+    const text = await blobText(env, sha);
+    for (const [n, re] of patterns) if (!found.has(n) && re.test(text)) found.add(n);
+  }
+  return found;
+}
+
 async function blobText(env, sha) {
   const obj = await env.FILES.get(`blobs/${sha}`);
   if (!obj) throw new HttpError(409, `file ${sha} was not uploaded`);
