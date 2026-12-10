@@ -8,7 +8,9 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { distance } from "../worker/src/config.js";
+import { distance, parseConfig, parseScenarios, scenarioFile } from "../worker/src/config.js";
+import { ENTRY } from "../worker/src/checks.js";
+import { ask, generate } from "./scenarios.mjs";
 import { judgeRun, runState } from "./judge.mjs";
 import { compareQuestion, compareState, pairWinner, suggestChecks } from "../worker/src/evals.js";
 
@@ -175,11 +177,13 @@ export function gateText(gate, version) {
   if (gate.status === "replaying") return `Gate: still replaying real inputs on ${version} and the live version (${gate.against}).`;
   if (gate.status === "insufficient_data") {
     const few = gate.agents.map((a) => `${a.agent} has ${a.inputs}`).join(", ");
-    return `Not enough real inputs to judge: the gate needs ${gate.min_inputs} per agent and ${few}. The live version stays.\n`
-      + `  Invoke the agent on real inputs and deploy again, or ship it anyway: tidegate promote ${version}`;
+    return `Not enough inputs to judge: the gate needs ${gate.min_inputs} per agent and ${few}. The live version stays.\n`
+      + `  Invoke the agent on real inputs or write scenarios (tidegate scenarios AGENT), then deploy again; or ship it anyway: tidegate promote ${version}`;
   }
   const n = Math.max(0, ...(gate.agents ?? []).map((a) => a.candidate.runs ?? 0));
-  const inputs = n ? `${n} real input${n === 1 ? "" : "s"}` : "the same real inputs";
+  const sc = Math.max(0, ...(gate.agents ?? []).map((a) => a.scenarios?.inputs ?? 0));
+  const plural = (k, word) => `${k} ${word}${k === 1 ? "" : "s"}`;
+  const inputs = [n && plural(n, "real input"), sc && plural(sc, "scenario")].filter(Boolean).join(" and ") || "the same real inputs";
   const lines = [gate.status === "passed" ? `Gate passed: no worse than the live version on ${inputs}.`
     : `Blocked: worse than the live version on ${inputs}. The live version stays.`];
   const pct = (x) => (x == null ? "-" : `${Math.round(x * 100)}%`);
@@ -187,7 +191,8 @@ export function gateText(gate, version) {
   for (const a of gate.agents ?? []) {
     const parts = Object.entries(a.candidate.evals).map(([k, e]) => `${k} ${val(e)} (live ${val(a.live.evals[k])})`);
     if (a.candidate.ok_rate !== a.live.ok_rate) parts.unshift(`ok ${pct(a.candidate.ok_rate)} (live ${pct(a.live.ok_rate)})`);
-    lines.push(`  ${a.agent}: ${parts.join(", ") || `ok ${pct(a.candidate.ok_rate)}`}`);
+    lines.push(a.candidate.runs ? `  ${a.agent}: ${parts.join(", ") || `ok ${pct(a.candidate.ok_rate)}`}` : `  ${a.agent}:`);
+    if (a.scenarios) lines.push(`    passed ${a.scenarios.passed} of ${a.scenarios.inputs} scenarios (live ${a.scenarios.live_passed})`);
     if (a.failed) lines.push(`    went right on ${a.failed.fixed} of ${a.failed.inputs} inputs that went wrong before (live ${a.failed.live_fixed})`);
     if (a.pinned) lines.push(`    replayed ${a.pinned.inputs} pinned input${a.pinned.inputs === 1 ? "" : "s"}`);
     if (a.compare?.pairs) lines.push(`    side by side: this version better on ${a.compare.cand}, live better on ${a.compare.live}, even on ${a.compare.same}`);
@@ -451,6 +456,7 @@ async function runTask(task, token, say, isolate = "none") {
       TIDEGATE_INPUT: at(inputFile), TIDEGATE_OUTPUT: at(outputFile), TIDEGATE_FILES: at(filesOut), TIDEGATE_INPUT_FILES: at(filesIn), TIDEGATE_EXAMPLES: at(examplesFile),
       TIDEGATE_API: agentApi(isolate),
       ...(gw ? { TIDEGATE_GATEWAY: gw, ANTHROPIC_BASE_URL: `${gw}/anthropic`, OPENAI_BASE_URL: `${gw}/openai/v1` } : {}),
+      ...(task.tools ? { TIDEGATE_TOOLS: `${agentApi(isolate)}/tools/${task.tools}` } : {}),
       ...(image?.nodePath ? { NODE_PATH: image.nodePath } : {}), ...task.env };
     if (isolate !== "docker") env.PATH = [bin, process.env.PATH].filter(Boolean).join(":");
     else {
@@ -658,6 +664,36 @@ async function mcp() {
   }
 }
 
+async function scenarios(agentName, { count, model, url }) {
+  const { config, problems } = parseConfig(existsSync("tidegate.json") ? await readFile("tidegate.json", "utf8") : null);
+  if (!config) throw new CliError("TG_NO_CONFIG", problems.join("\n"), 2);
+  const agent = config.agents.find((a) => a.name === agentName);
+  if (!agent) throw new CliError("TG_USAGE", `usage: tidegate scenarios AGENT, with AGENT one of ${config.agents.map((a) => a.name).join(", ")}`, 2);
+  if (!Number.isInteger(count) || count < 10 || count > 150) throw new CliError("TG_USAGE", "--count is a whole number from 10 to 150", 2);
+  const entry = ENTRY.exec(agent.run.trim())?.[1];
+  const source = entry && existsSync(entry) ? await readFile(entry, "utf8") : "";
+  const file = scenarioFile(agent.name);
+  let existing = [];
+  if (existsSync(file)) {
+    const text = await readFile(file, "utf8");
+    const checked = parseScenarios(text, agent);
+    if (checked.problems.length) throw new CliError("TG_BAD_SCENARIOS", `fix ${file} first:\n${checked.problems.join("\n")}`, 2);
+    existing = JSON.parse(text).scenarios;
+  }
+  console.log(`Writing about ${count} scenarios for ${agent.name}${source ? ` from ${entry}` : ""}...`);
+  let r;
+  try {
+    r = await generate({ agent, source, existing, count, askFn: (text) => ask(text, { url, model }) });
+  } catch (e) {
+    throw new CliError("TG_SCENARIOS", e.message);
+  }
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify(r.file, null, 2) + "\n");
+  console.log(`Added ${r.added.length} to ${file} (${r.file.scenarios.length} in all): ${Object.entries(r.kinds).map(([k, n]) => `${n} ${k}`).join(", ")}.`);
+  if (!agent.tools) console.log(`${agent.name} declares no "tools", so no tool failures were written. See docs/evals.md#mock-tools.`);
+  console.log("Read them, edit what is wrong, and deploy: the gate replays them on both versions.");
+}
+
 // ---- commands ----
 
 const USAGE = `tidegate <command>
@@ -682,6 +718,9 @@ const USAGE = `tidegate <command>
   outcome RUN good|bad [--note TEXT]             what happened after a run (a reply came, the customer came back)
   pin RUN [--note TEXT] | unpin RUN              every gate replays a pinned run's input, as its own group
   suggest-evals [AGENT]                          turn your review notes into judge questions for tidegate.json
+  scenarios AGENT [--count 40] [--model M] [--url URL]
+                                                 write test inputs to scenarios/AGENT.json for the gate to replay, using
+                                                 ANTHROPIC_API_KEY, or an OpenAI-compatible server at --url
   logs RUN_ID                                    a run's full log
   dashboard [AGENT]                              print the live view URL, signed in; with AGENT, its review screen
   trace RUN [CALL]                               the model calls a run made (model, tokens, time), or one call's bodies
@@ -695,8 +734,8 @@ Git: git remote add tidegate tidegate::PROJECT, then git push tidegate main depl
 Environment: TIDEGATE_API (default http://localhost:8787), TIDEGATE_TOKEN, RUNNER_TOKEN.`;
 
 const COMMANDS = ["deploy", "status", "trace", "rollback", "secret", "invoke", "runs", "reviews", "approve", "correct", "revise", "reject",
-  "scorecard", "replay", "promote", "files", "logs", "dashboard", "dev", "runner", "mcp", "outcome", "pin", "unpin", "suggest-evals"];
-const FLAGS = ["--name", "--no-promote", "--replay", "--wait", "--file", "--isolate", "--last", "--note", "--out", "--output", "--port", "--once"];
+  "scorecard", "replay", "promote", "files", "logs", "dashboard", "dev", "runner", "mcp", "outcome", "pin", "unpin", "suggest-evals", "scenarios"];
+const FLAGS = ["--name", "--no-promote", "--replay", "--wait", "--file", "--isolate", "--last", "--note", "--out", "--output", "--port", "--once", "--count", "--model", "--url"];
 
 async function main(argv) {
   const [cmd, ...rest] = argv;
@@ -861,6 +900,8 @@ async function main(argv) {
       printSuggestions(suggestChecks(notes), decided);
       return;
     }
+    case "scenarios":
+      return scenarios(rest[0], { count: Number(flag("--count") ?? 40), model: flag("--model"), url: flag("--url") });
     case "promote": {
       const p = await here();
       if (!rest[0]) throw new CliError("TG_USAGE", "usage: tidegate promote VERSION", 2);

@@ -92,16 +92,19 @@ async function claim(env) {
   const state = Object.fromEntries((await env.DB.prepare("SELECT path, blob FROM state WHERE project = ?").bind(run.project).all()).results
     .filter((s) => config.state.includes(s.path)).map((s) => [s.path, s.blob]));
   // A token only this run carries: the gateway records the model calls made with it while the run is running.
-  let gateway = null;
-  if (agent.trace) {
-    gateway = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("");
-    await env.DB.prepare("UPDATE runs SET trace_token = ? WHERE id = ?").bind(await sha256(gateway), run.id).run();
+  // On a replay, the same token is the run's address for its mock tools ($TIDEGATE_TOOLS).
+  const tools = run.trigger === "replay" && agent.tools != null;
+  let token = null;
+  if (agent.trace || tools) {
+    token = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    await env.DB.prepare("UPDATE runs SET trace_token = ? WHERE id = ?").bind(await sha256(token), run.id).run();
   }
   // The judge's settings and API key, for agents it covers. The key goes to the runner, never to the agent.
   const judge = config.judge && (!config.judge.agents || config.judge.agents.includes(agent.name)) ? await judgeSettings(env, run.project, config.judge) : null;
   return json({ run: head, files, commands: [agent.run], timeout: agent.timeout, env: secretEnv, missing_secrets: missing, judge,
     input: run.input == null ? null : JSON.parse(run.input), input_files: JSON.parse(run.input_files ?? "{}"), state, state_paths: config.state,
-    examples: await examplesFor(env, run.project, run.agent, agent.examples, run.input), gateway, image: config.image ?? null });
+    examples: await examplesFor(env, run.project, run.agent, agent.examples, run.input), gateway: agent.trace ? token : null,
+    tools: tools ? token : null, image: config.image ?? null });
 }
 
 async function judgeSettings(env, project, judge) {

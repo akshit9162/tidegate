@@ -6,8 +6,9 @@
 //     not themselves a revision;
 //   - evals the agent reports in its output as {"evals": {"name": true | 0.8 | {"pass": true, "score": 0.8}}}.
 // Replays (trigger 'replay') are counted apart from live runs, so a candidate is compared on the same inputs.
-import { compareTotals, editSize, probeInput, withExpect, withProbes } from "./evals.js";
+import { compareTotals, editSize, probeInput, withExpect, withProbes, withScenario } from "./evals.js";
 import { queueRun } from "./runner.js";
+import { SCENARIO_PREFIX } from "./config.js";
 import { HttpError, newId, now } from "./util.js";
 
 const DECIDED = ["approved", "corrected", "revised", "rejected"];
@@ -229,7 +230,7 @@ async function pinnedSources(env, project, agent) {
  * so the caller promotes). When a gated agent has fewer than `min_inputs` past inputs, the gate settles as
  * insufficient_data at once: the candidate stays ready and does not go live without a person promoting it.
  */
-export async function startGate(env, project, candidate, config, production) {
+export async function startGate(env, project, candidate, config, production, scenarios = {}) {
   const live = await env.DB.prepare("SELECT config FROM versions WHERE id = ?").bind(production).first();
   const liveAgents = new Set(JSON.parse(live?.config ?? "{}").agents?.map((a) => a.name) ?? []);
   const names = (config.gate.agents ?? config.agents.map((a) => a.name)).filter((n) => liveAgents.has(n));
@@ -237,11 +238,12 @@ export async function startGate(env, project, candidate, config, production) {
   const recentOf = {};
   for (const agent of names) recentOf[agent] = await sources(env, project, agent, config.gate.replay);
   const need = config.gate.min_inputs ?? Math.min(3, config.gate.replay);
-  const short = names.filter((a) => recentOf[a].length < need);
+  // Scenarios count as inputs, so a gate can decide before real traffic arrives.
+  const short = names.filter((a) => recentOf[a].length + (scenarios[a]?.length ?? 0) < need);
   if (short.length) {
     await env.DB.prepare("UPDATE versions SET gate = ? WHERE id = ?").bind(JSON.stringify({
       status: "insufficient_data", against: production, min_inputs: need,
-      agents: short.map((agent) => ({ agent, inputs: recentOf[agent].length })),
+      agents: short.map((agent) => ({ agent, inputs: recentOf[agent].length + (scenarios[agent]?.length ?? 0) })),
     }), candidate).run();
     return true;
   }
@@ -272,9 +274,19 @@ export async function startGate(env, project, candidate, config, production) {
         }
       }
     }
+    for (const sc of scenarios[agent] ?? []) {
+      inputs++;
+      for (const version of [candidate, production]) {
+        await queueRun(env, { project, agent, version, trigger: "replay", input: sc.input, replayOf: SCENARIO_PREFIX + sc.name, gate: candidate });
+        queued++;
+      }
+    }
   }
+  // What the tools endpoint and the verdict need of each scenario; the input lives on its runs.
+  const scenarioRules = Object.fromEntries(Object.entries(scenarios).filter(([a]) => names.includes(a))
+    .map(([a, list]) => [a, Object.fromEntries(list.map(({ input: _i, name, ...rest }) => [name, rest]))]));
   await env.DB.prepare("UPDATE versions SET gate = ? WHERE id = ?").bind(JSON.stringify({
-    status: "replaying", against: production, inputs, runs: queued, failed, pinned, probes, probe_same: probe?.same ?? [],
+    status: "replaying", against: production, inputs, runs: queued, failed, pinned, probes, probe_same: probe?.same ?? [], scenarios: scenarioRules,
     tolerance: config.gate.tolerance, judge: config.judge?.gate === true,
     compare: config.gate.compare ? { instructions: config.gate.compare, run: null } : null,
   }), candidate).run();
@@ -312,7 +324,8 @@ export function judgeGate(runs, candidate, { tolerance = 0, failed = [], pinned 
   const agents = [];
   for (const agent of [...new Set(runs.map((r) => r.agent))].sort()) {
     const mine = runs.filter((r) => r.agent === agent);
-    const recent = judge(mine.filter((r) => !wrong.has(r.replay_of) && !pins.has(r.replay_of)), "");
+    const isScenario = (r) => r.replay_of?.startsWith(SCENARIO_PREFIX);
+    const recent = judge(mine.filter((r) => !wrong.has(r.replay_of) && !pins.has(r.replay_of) && !isScenario(r)), "");
     const entry = { agent, candidate: recent.cand, live: recent.live, worse: recent.worse };
     const old = mine.filter((r) => wrong.has(r.replay_of));
     if (old.length) {
@@ -325,6 +338,12 @@ export function judgeGate(runs, candidate, { tolerance = 0, failed = [], pinned 
     if (pinnedRuns.length) {
       entry.pinned = { inputs: new Set(pinnedRuns.map((r) => r.replay_of)).size };
       entry.worse.push(...judge(pinnedRuns, " on pinned inputs").worse);
+    }
+    const scenarioRuns = mine.filter(isScenario);
+    if (scenarioRuns.length) {
+      const passed = (pick) => scenarioRuns.filter((r) => pick(r.version) && !wentWrong(r)).length;
+      entry.scenarios = { inputs: new Set(scenarioRuns.map((r) => r.replay_of)).size, passed: passed((v) => v === candidate), live_passed: passed((v) => v !== candidate) };
+      entry.worse.push(...judge(scenarioRuns, " on scenarios").worse);
     }
     if (compare?.error) entry.worse.push(`the side-by-side judge could not answer: ${compare.error}`);
     else if (compare) {
@@ -388,8 +407,17 @@ export async function settleGates(env, only = null) {
       return gate.judge ? withJudge(out, JSON.parse(r.judge ?? "null")) : out;
     };
     const rules = await expectRules(env, [v.id, gate.against]);
+    const callsOf = new Map();
+    for (const c of (await env.DB.prepare("SELECT t.run, t.tool, t.args FROM tool_calls t JOIN runs r ON r.id = t.run WHERE r.gate = ? ORDER BY t.rowid").bind(v.id).all()).results) {
+      if (!callsOf.has(c.run)) callsOf.set(c.run, []);
+      callsOf.get(c.run).push({ tool: c.tool, args: JSON.parse(c.args ?? "null") });
+    }
     const agentRuns = withProbes(runs.filter((r) => r.kind === "agent").map((r) => ({ ...r, output: outputOf(r) })), probes, gate.probe_same ?? [])
-      .map((r) => ({ ...r, output: withExpect(r.output, rules.get(r.version)?.[r.agent]) }));
+      .map((r) => ({ ...r, output: withExpect(r.output, rules.get(r.version)?.[r.agent]) }))
+      .map((r) => {
+        const sc = r.replay_of?.startsWith(SCENARIO_PREFIX) && gate.scenarios?.[r.agent]?.[r.replay_of.slice(SCENARIO_PREFIX.length)];
+        return sc ? { ...r, output: withScenario(r.output, { name: r.replay_of.slice(SCENARIO_PREFIX.length), ...sc }, callsOf.get(r.id) ?? []) } : r;
+      });
     const verdict = { ...gate, ...judgeGate(agentRuns, v.id, { tolerance: gate.tolerance ?? 0, failed: gate.failed ?? [], pinned: gate.pinned ?? [], compare }) };
     const won = await env.DB.prepare("UPDATE versions SET gate = ? WHERE id = ? AND gate = ?").bind(JSON.stringify(verdict), v.id, v.gate).run();
     if (won.meta.changes && verdict.status === "passed") {

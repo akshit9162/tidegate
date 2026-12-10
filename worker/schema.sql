@@ -113,3 +113,14 @@ CREATE TABLE IF NOT EXISTS pins (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS pins_project ON pins(project, agent);
+
+-- Tool calls an agent made to its mock tools ($TIDEGATE_TOOLS) during a replay, in order.
+CREATE TABLE IF NOT EXISTS tool_calls (
+  id TEXT PRIMARY KEY,
+  run TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  args TEXT,
+  status INTEGER NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tool_calls_run ON tool_calls(run, at);

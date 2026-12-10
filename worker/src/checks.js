@@ -1,3 +1,5 @@
+import { parseScenarios, scenarioFile } from "./config.js";
+
 // The checks every version passes before it can go live. These run in the Worker; tidegate.json
 // "checks" (tests and the like) run on the runner as a "check" run.
 
@@ -13,7 +15,7 @@ const SECRETS = [
 const TEXT = /\.(py|js|mjs|cjs|ts|json|txt|md|ya?ml|toml|cfg|ini|env|sh|html?)$/i;
 const MAX_SCAN = 2_000_000;
 // The file an agent's command starts, when the command names one: "python agent.py", "node src/index.js".
-const ENTRY = /^(?:python3?|node|bun|deno run|uv run|sh|bash)\s+(?:-[\w-]+\s+)*([\w./-]+\.(?:py|js|mjs|cjs|ts|sh))\b/;
+export const ENTRY = /^(?:python3?|node|bun|deno run|uv run|sh|bash)\s+(?:-[\w-]+\s+)*([\w./-]+\.(?:py|js|mjs|cjs|ts|sh))\b/;
 
 export function findSecrets(path, text) {
   const out = [];
@@ -29,6 +31,7 @@ export async function checkVersion(files, config, read) {
   for (const a of config.agents) {
     const entry = ENTRY.exec(a.run.trim())?.[1]?.replace(/^\.\//, "");
     if (entry && !files.has(entry)) problems.push(`tidegate.json: agent "${a.name}" runs ${entry}, which is not in the upload`);
+    if (files.has(scenarioFile(a.name))) problems.push(...parseScenarios(await read(scenarioFile(a.name)), a).problems);
     if (a.view?.ui && !files.has(a.view.ui)) problems.push(`tidegate.json: agent "${a.name}" has view "ui" ${a.view.ui}, which is not in the upload`);
   }
   for (const path of files.keys()) {

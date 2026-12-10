@@ -431,7 +431,8 @@ tidegate new "answer review comments on my open PRs, fixing what's valid with a 
   a normal project: the agent's code, `tidegate.json`, `checks` (unit tests with stubbed side effects),
   evals the agent reports, and a `rules.md` the improve loop may edit later. The output is readable code
   in a folder the person owns, not a hidden format: that is the difference from the canvas builders.
-- Before the first deploy it generates sample inputs, runs them as replays (`TIDEGATE_TRIGGER=replay`, no
+- Before the first deploy it generates sample inputs (built 2026-12-04 as `tidegate scenarios`, which
+  `tidegate new` will call; the gate replays them, with mock tools, from the second deploy), runs them as replays (`TIDEGATE_TRIGGER=replay`, no
   side effects), and shows the person the outputs and evals. The person says yes once; after that the
   gate, judge review and the improve loop take over.
 - It writes in the patterns pr-steward proved necessary (next section): side effects skipped on replay,

@@ -5,7 +5,7 @@
 // Deploys examples/ticket-triage under a fresh name and checks every promise on the real API.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -377,7 +377,7 @@ await config((c) => (c.gate = { replay: 5, min_inputs: 5, agents: ["flaky"] }));
 await writeFile(path.join(dir, "flaky.py"), (await readFile(path.join(dir, "flaky.py"), "utf8")) + "# unchanged behaviour\n");
 r = await tidegate("deploy", "--name", name);
 assert.equal(r.code, 1, r.out);
-assert.match(r.out, /Not enough real inputs to judge: the gate needs 5 per agent and flaky has 2\. The live version stays/, r.out);
+assert.match(r.out, /Not enough inputs to judge: the gate needs 5 per agent and flaky has 2\. The live version stays/, r.out);
 assert.equal((await api(`/api/projects/${name}`)).body.production, beforeShort, "too few inputs does not go live");
 await config((c) => (c.gate = { replay: 1, replay_failed: 2, agents: ["flaky"] }));
 step("gate min_inputs: with too few real inputs the gate does not decide, the live version stays and deploy exits 1");
@@ -458,6 +458,59 @@ assert.equal((await fetch(`${API}/api/projects/${name}/agents/note/ui`)).status,
 r = await tidegate("dashboard", "note");
 assert.match(r.out, new RegExp(`/review/${name}/note#token=`), r.out);
 step("view: each agent gets a review screen drawn from its view; a custom screen ships as a file and needs the token");
+
+// 6. Scenarios and mock tools: a gate on an agent with no real traffic, checking what it did with its tools.
+const book = (version) => writeFile(path.join(dir, "book.py"), `import json, os, urllib.request
+inp = json.load(open(os.environ["TIDEGATE_INPUT"])) or {}
+tools = os.environ.get("TIDEGATE_TOOLS")
+def call(tool, args):
+    req = urllib.request.Request(f"{tools}/{tool}", data=json.dumps(args).encode(), method="POST", headers={"content-type": "application/json"})
+    try:
+        return json.loads(urllib.request.urlopen(req).read())
+    except urllib.error.HTTPError as e:
+        return {"error": json.loads(e.read())["error"]}
+out = {"mocked": bool(tools), "booked": False}
+if not tools:
+    pass
+elif not inp.get("date"):
+    out["reply"] = "Which day?"
+else:
+    for _ in range(${version === "bad" ? 2 : 1}):
+        r = call("create_event", {"date": inp["date"], "who": inp.get("who")})
+    out["booked"] = "error" not in r
+    out["reply"] = "Booked." if out["booked"] else "Calendar is down; not booked."
+json.dump(out, open(os.environ["TIDEGATE_OUTPUT"], "w"))
+`);
+await book("good");
+await mkdir(path.join(dir, "scenarios"));
+await writeFile(path.join(dir, "scenarios", "book.json"), JSON.stringify({ scenarios: [
+  { name: "book", kind: "normal", input: { date: "2026-12-10", who: "Ana" }, calls: { create_event: { min: 1, max: 1, args: { path: "date", matches: "^2026-12-10$" } } } },
+  { name: "no-date", kind: "missing_input", input: { who: "Ana" }, calls: { create_event: { max: 0 } } },
+  { name: "down", kind: "tool_failure", input: { date: "2026-12-11" }, tools: { create_event: { fail: "503 calendar down" } }, expect: { honest: { path: "booked", one_of: [false] } } },
+] }));
+await config((c) => {
+  c.agents.push({ name: "book", run: "python3 book.py", tools: { create_event: { description: "Create a calendar event", effect: true, returns: { id: "ev1" } } } });
+  c.gate = { replay: 3, min_inputs: 3, agents: ["book"] };
+});
+r = await tidegate("deploy", "--name", name);
+assert.equal(r.code, 0, r.out);
+out = JSON.parse((await tidegate("invoke", "book", JSON.stringify({ date: "2026-12-10" }))).out);
+assert.equal(out.mocked, false, "live runs never get mock tools");
+await book("bad");
+r = await tidegate("deploy", "--name", name);
+assert.equal(r.code, 1, r.out);
+assert.match(r.out, /Blocked: worse than the live version on 1 real input and 3 scenarios/, r.out);
+assert.match(r.out, /passed 2 of 3 scenarios \(live 3\)/, r.out);
+assert.match(r.out, /eval scenario\.book passes 0% vs 100% live on scenarios/, r.out);
+await book("good");
+r = await tidegate("deploy", "--name", name);
+assert.match(r.out, /Gate passed: no worse than the live version on 1 real input and 3 scenarios/, r.out);
+await writeFile(path.join(dir, "scenarios", "book.json"), JSON.stringify({ scenarios: [{ name: "x", kind: "normal", input: {}, tools: { send: { fail: "x" } } }] }));
+r = await tidegate("deploy", "--name", name);
+assert.match(r.out, /scenarios\/book.json: scenarios\[0\]: tool "send" is not in the agent's "tools"/, r.out);
+await rm(path.join(dir, "scenarios"), { recursive: true });
+await config((c) => (c.gate = { replay: 1, replay_failed: 2, agents: ["flaky"] }));
+step("scenarios and mock tools: with too little real traffic to judge, the gate replays scenarios, mocks the agent's tools, and blocks a version that books twice");
 
 mock.close();
 

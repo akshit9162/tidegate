@@ -46,6 +46,34 @@ export function withExpect(output, expect) {
   return { ...base, evals: { ...(base.evals && typeof base.evals === "object" ? base.evals : {}), ...extra } };
 }
 
+/**
+ * A scenario's own checks against one run: its expect rules on the output, and its call rules on the tool
+ * calls the run made ([{tool, args}], in order). { pass, why } with the first thing that failed.
+ */
+export function checkScenario(scenario, output, calls) {
+  for (const [name, rule] of Object.entries(scenario.expect ?? {})) {
+    const r = checkRule(rule, output && typeof output === "object" && !Array.isArray(output) ? output : { value: output });
+    if (!r.pass) return { pass: false, why: `${name}: ${r.why}` };
+  }
+  for (const [tool, c] of Object.entries(scenario.calls ?? {})) {
+    const mine = calls.filter((x) => x.tool === tool);
+    if (c.min != null && mine.length < c.min) return { pass: false, why: `called ${tool} ${mine.length} times; at least ${c.min}` };
+    if (c.max != null && mine.length > c.max) return { pass: false, why: `called ${tool} ${mine.length} times; at most ${c.max}` };
+    for (const x of c.args ? mine : []) {
+      const r = checkRule(c.args, x.args && typeof x.args === "object" && !Array.isArray(x.args) ? x.args : { value: x.args });
+      if (!r.pass) return { pass: false, why: `a ${tool} call broke its rule: ${r.why}` };
+    }
+  }
+  return { pass: true };
+}
+
+/** The output with the scenario's result added to its evals as scenario.<name>. */
+export function withScenario(output, scenario, calls) {
+  const base = output && typeof output === "object" && !Array.isArray(output) ? output : { value: output };
+  const r = checkScenario(scenario, base, calls);
+  return { ...base, evals: { ...(base.evals && typeof base.evals === "object" ? base.evals : {}), [`scenario.${scenario.name}`]: r.why ? r : { pass: true } } };
+}
+
 const words = (v) => (v == null ? [] : text(v).toLowerCase().match(/[\p{L}\p{N}]+|[^\s\p{L}\p{N}]/gu) ?? []).slice(0, 2000);
 
 /**

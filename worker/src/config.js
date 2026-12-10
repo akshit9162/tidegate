@@ -17,7 +17,11 @@ export function seconds(text) {
 
 const KEYS = {
   project: ["agents", "state", "checks", "gate", "image", "judge"],
-  agent: ["name", "run", "description", "every", "http", "public", "timeout", "secrets", "review", "examples", "trace", "on", "expect", "view"],
+  agent: ["name", "run", "description", "every", "http", "public", "timeout", "secrets", "review", "examples", "trace", "on", "expect", "view", "tools"],
+  tool: ["description", "effect", "returns"],
+  scenario: ["name", "kind", "input", "tools", "expect", "calls"],
+  mock: ["returns", "fail"],
+  calls: ["min", "max", "args"],
   view: ["title", "panels", "ui"],
   panel: ["type", "label", "from", "to", "subject", "body", "columns", "name"],
   rule: ["path", "required", "max_length", "min_length", "one_of", "matches", "not_matches"],
@@ -62,6 +66,9 @@ function cleanPath(p) {
  *   something flags it ("flagged"; the rest are approved automatically), and approving runs agent `then`.
  * examples: how many reviewed runs to hand the agent in $TIDEGATE_EXAMPLES (0 turns it off).
  * trace: whether the agent's model calls go through the gateway and are recorded.
+ * tools: null, or {name: { description, effect, returns }}: tools the agent calls at $TIDEGATE_TOOLS/<name>
+ *   on replays, where Tidegate answers with `returns` and records the call. effect: the tool changes
+ *   something (sends, books, writes), so generated scenarios check how often it is called.
  * on: null, or { github: { events, secret } }: GitHub webhooks signed with the named secret start a run.
  *   An event is "pull_request_review" or, to narrow it to one action, "pull_request_review.submitted".
  * The project: { agents, state, checks, gate, image }. gate is null or { replay, replay_failed, agents, tolerance, min_inputs }.
@@ -106,7 +113,8 @@ export function parseConfig(text) {
     const examples = a.examples ?? 5;
     if (!Number.isInteger(examples) || examples < 0 || examples > 20) problems.push(`${where}: "examples" is a whole number from 0 to 20`);
     agents.push({ name: a.name, run: a.run, description: String(a.description ?? ""), every, http: a.http !== false, public: a.public === true, timeout, secrets, review,
-      examples, trace: a.trace !== false, on: parseOn(a.on, where, problems), expect: parseExpect(a.expect, where, problems), view: parseView(a.view, where, problems) });
+      examples, trace: a.trace !== false, on: parseOn(a.on, where, problems), expect: parseExpect(a.expect, where, problems), view: parseView(a.view, where, problems),
+      tools: parseTools(a.tools, where, problems) });
   }
   if (new Set(agents.map((a) => a.name)).size !== agents.length) problems.push("tidegate.json: agent names must be unique");
   for (const a of agents) {
@@ -175,6 +183,90 @@ function parseExpect(expect, where, problems) {
       one_of: r.one_of ?? null, matches: r.matches ?? null, not_matches: r.not_matches ?? null };
   }
   return Object.keys(rules).length ? rules : null;
+}
+
+const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+const TOOLS_EXAMPLE = '{"send_email": {"description": "Send an email", "effect": true, "returns": {"id": "m1"}}}';
+
+function parseTools(tools, where, problems) {
+  if (tools == null) return null;
+  if (typeof tools !== "object" || Array.isArray(tools)) {
+    problems.push(`${where}: "tools" maps a tool name to its mock, e.g. ${TOOLS_EXAMPLE}`);
+    return null;
+  }
+  const out = {};
+  for (const [name, t] of Object.entries(tools)) {
+    const at = `${where}: tool "${name}"`;
+    if (!TOOL_NAME.test(name)) problems.push(`${at}: names are letters, digits, - and _`);
+    if (!t || typeof t !== "object" || Array.isArray(t)) { problems.push(`${at} is an object, e.g. ${TOOLS_EXAMPLE}`); continue; }
+    unknownKeys(t, "tool", at, problems);
+    if (t.effect != null && typeof t.effect !== "boolean") problems.push(`${at}: "effect" is true for a tool that changes something (sends, books, writes)`);
+    out[name] = { description: String(t.description ?? ""), effect: t.effect === true, returns: t.returns === undefined ? { ok: true } : t.returns };
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+export const SCENARIO_KINDS = ["normal", "ambiguous", "missing_input", "duplicate", "tool_failure", "injection"];
+export const MAX_SCENARIOS = 200;
+// A scenario run's replay_of: the prefix, then the scenario's name.
+export const SCENARIO_PREFIX = "scenario:";
+export const scenarioFile = (agent) => `scenarios/${agent}.json`;
+
+/**
+ * scenarios/<agent>.json: { scenarios: [{ name, kind, input, tools, expect, calls }] }, inputs the gate
+ * replays on both versions alongside real ones.
+ * tools: {tool: { returns } | { fail: "message" }}, this scenario's mock answers, over the agent's defaults.
+ * expect: rules on the output, as in tidegate.json. calls: {tool: { min, max, args }}: how many times the
+ * tool may be called, and a rule every call's arguments keep (args is an expect rule, its path into the arguments).
+ * Returns { scenarios, problems }.
+ */
+export function parseScenarios(text, agent) {
+  const file = scenarioFile(agent.name);
+  const problems = [];
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch (e) {
+    return { scenarios: [], problems: [`${file}: not valid JSON (${e.message})`] };
+  }
+  if (!Array.isArray(raw?.scenarios)) return { scenarios: [], problems: [`${file}: must be {"scenarios": [...]}; generate one with: tidegate scenarios ${agent.name}`] };
+  if (raw.scenarios.length > MAX_SCENARIOS) problems.push(`${file}: ${raw.scenarios.length} scenarios; at most ${MAX_SCENARIOS}`);
+  const tools = agent.tools ?? {};
+  const scenarios = [];
+  const seen = new Set();
+  for (const [i, s] of raw.scenarios.entries()) {
+    const where = `${file}: scenarios[${i}]`;
+    if (!s || typeof s !== "object" || Array.isArray(s)) { problems.push(`${where}: each scenario is an object with "name", "kind" and "input"`); continue; }
+    unknownKeys(s, "scenario", where, problems);
+    if (!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(s.name ?? "")) problems.push(`${where}: "name" is lowercase letters, digits, - and _`);
+    else if (seen.has(s.name)) problems.push(`${where}: another scenario is already named "${s.name}"`);
+    seen.add(s.name);
+    if (!SCENARIO_KINDS.includes(s.kind)) problems.push(`${where}: "kind" is one of ${SCENARIO_KINDS.join(", ")}`);
+    if (!("input" in s)) problems.push(`${where}: "input" is what the agent receives in $TIDEGATE_INPUT`);
+    const mocks = {};
+    if (s.tools != null && (typeof s.tools !== "object" || Array.isArray(s.tools))) problems.push(`${where}: "tools" maps a tool to {"returns": ...} or {"fail": "why"}`);
+    else for (const [name, m] of Object.entries(s.tools ?? {})) {
+      const at = `${where}: tool "${name}"`;
+      if (!tools[name]) { problems.push(`${at} is not in the agent's "tools" in tidegate.json`); continue; }
+      if (!m || typeof m !== "object" || Array.isArray(m)) { problems.push(`${at} is {"returns": ...} or {"fail": "why"}`); continue; }
+      unknownKeys(m, "mock", at, problems);
+      if (m.fail != null && (typeof m.fail !== "string" || !m.fail)) problems.push(`${at}: "fail" is the error the tool answers with`);
+      mocks[name] = m.fail != null ? { fail: String(m.fail) } : { returns: m.returns ?? null };
+    }
+    const calls = {};
+    if (s.calls != null && (typeof s.calls !== "object" || Array.isArray(s.calls))) problems.push(`${where}: "calls" maps a tool to {"min": 0, "max": 1, "args": {...}}`);
+    else for (const [name, c] of Object.entries(s.calls ?? {})) {
+      const at = `${where}: calls "${name}"`;
+      if (!tools[name]) { problems.push(`${at}: "${name}" is not in the agent's "tools" in tidegate.json`); continue; }
+      if (!c || typeof c !== "object" || Array.isArray(c)) { problems.push(`${at} is {"min": 0, "max": 1, "args": {...}}`); continue; }
+      unknownKeys(c, "calls", at, problems);
+      for (const k of ["min", "max"]) if (c[k] != null && !(Number.isInteger(c[k]) && c[k] >= 0)) problems.push(`${at}: "${k}" is a whole number`);
+      if (c.min == null && c.max == null && c.args == null) problems.push(`${at}: says nothing to check; add min, max or args`);
+      calls[name] = { min: c.min ?? null, max: c.max ?? null, args: c.args == null ? null : parseExpect({ args: c.args }, at, problems)?.args ?? null };
+    }
+    scenarios.push({ name: s.name, kind: s.kind, input: s.input ?? null, tools: mocks, expect: parseExpect(s.expect, where, problems), calls });
+  }
+  return { scenarios, problems };
 }
 
 const VIEW_EXAMPLE = '{"title": "{input.company}", "panels": [{"type": "email", "subject": "output.subject", "body": "output.body"}]}';

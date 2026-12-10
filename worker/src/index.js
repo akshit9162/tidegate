@@ -4,6 +4,7 @@ import { githubHook } from "./hooks.js";
 import { invoke } from "./invoke.js";
 import { agentPage, dashboard, home } from "./pages.js";
 import { runnerApi, schedule } from "./runner.js";
+import { toolCall } from "./tools.js";
 import { HttpError, json } from "./util.js";
 
 const AGENT_HOST = /^([a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)(?:--(\w+))?$/;
@@ -26,6 +27,8 @@ async function handle(request, env, ctx) {
   }
   const gw = /^\/gw\/([0-9a-f]{48})\/(\w+)(\/.*)$/.exec(path);
   if (gw) return gateway(request, env, ctx, gw[1], gw[2], gw[3]);
+  const tool = /^\/tools\/([0-9a-f]{48})\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+  if (tool) return toolCall(request, env, tool[1], tool[2]);
   const hook = /^\/hooks\/([a-z0-9-]{1,32})\/github$/.exec(path);
   if (hook) return githubHook(request, env, hook[1]);
   if (path.startsWith("/api/runner/")) return runnerApi(request, env, path);

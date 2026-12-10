@@ -21,6 +21,11 @@
   as input. Point the repo's webhook at the `github_webhook_url` that `tidegate status` prints, with content
   type `application/json` and the same secret (`tidegate secret set GITHUB_WEBHOOK_SECRET`). Deliveries
   with a wrong signature are refused, and a redelivery starts nothing new.
+- Declare the tools the agent calls under `"tools"`. On a replay, `$TIDEGATE_TOOLS` is set and the agent
+  calls `POST $TIDEGATE_TOOLS/<tool>` instead of the real tool; Tidegate answers with a mock and records the
+  call. Live runs call the real tool. See [mock tools](evals.md#mock-tools-tools).
+- `scenarios/<agent>.json` holds test inputs every gate replays; `tidegate scenarios AGENT` writes about 40.
+  See [scenarios](evals.md#scenarios-tidegate-scenarios-agent).
 - `{"follow_up": {"in": "20m", "input": {...}}}` in the output runs the agent again later, for example to
   check CI on a commit it pushed. From 1 minute to 1 day ahead, at most 5 in a row; replays never follow up.
 

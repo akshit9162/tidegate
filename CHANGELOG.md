@@ -22,7 +22,16 @@ Added (evals for agents with no measurable outcome; guide in [docs/evals.md](doc
   `"view"` in tidegate.json: a title and panels (text, email, list, table, diff, link, file, fields), or a
   custom HTML file in a sandboxed frame. Guide in [docs/views.md](docs/views.md).
 
-To update: restart `tidegate dev`, which adds the two new tables. A Cloudflare deploy needs
+Added (gating from day one; guide in [docs/evals.md](docs/evals.md#scenarios-tidegate-scenarios-agent)):
+- `tidegate scenarios AGENT`: a model writes about 40 test inputs to `scenarios/<agent>.json` from the agent's
+  description, tools and code, and code adds tool failures and injections. Every gate replays them on both
+  versions as their own group, and they count toward `min_inputs`, so a new agent can be gated before it has
+  real traffic. Each scenario's own rules are an eval, `scenario.<name>`.
+- `"tools"` per agent: mock tools. On replays the agent calls `$TIDEGATE_TOOLS/<tool>`; Tidegate answers with
+  the scenario's mock or the tool's `returns`, records the call, and a scenario's `"calls"` checks how many
+  times each tool was called and with what. Live runs are unchanged.
+
+To update: restart `tidegate dev`, which adds the three new tables. A Cloudflare deploy needs
 `npm run db:remote` once.
 
 ## 0.1.3 (2026-12-04)

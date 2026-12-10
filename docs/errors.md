@@ -11,6 +11,8 @@ The CLI prints `tidegate: <CODE>: <message>`. The code is stable, so scripts and
 | `TG_HTTP` | 1 | The server said no; the message carries its status and reason | Read the reason: usually a missing token, an unreachable upstream, or a project that does not exist |
 | `TG_NO_TOKEN` | 1 | No deploy token for this project on this machine | Deploy the project from this machine first, or set a token of your own |
 | `TG_NO_RUNNER_TOKEN` | 1 | `tidegate runner` was started without its worker token | Set `RUNNER_TOKEN` to the worker's runner token |
+| `TG_BAD_SCENARIOS` | 2 | `tidegate scenarios` found `scenarios/<agent>.json` and it does not pass the deploy check | Fix the problems it lists, then run it again; it adds to the file and never overwrites it |
+| `TG_SCENARIOS` | 1 | Writing scenarios failed: no model key, a model error, or a reply that did not pass the deploy check | Set `ANTHROPIC_API_KEY` or pass `--url`; run it again for a reply that did not check out |
 | `TG_BAD_ISOLATE` | 1 | `--isolate` was given a value other than `none` or `docker` | Use `--isolate none` or `--isolate docker` |
 | `TG_NO_DOCKER` | 1 | `--isolate docker` without a working Docker | Start Docker, or run with `--isolate none` |
 | `TG_DOCKER` | 1 | A container image failed to build | Read the build output; usually a missing dependency file or a bad base image |

@@ -1,7 +1,7 @@
 // Versions: an unchangeable file list in R2 (versions/<id>.json) plus a row in D1.
 // A version goes uploading -> checking -> ready | failed, and production points at a ready one.
 import { checkVersion } from "./checks.js";
-import { parseConfig } from "./config.js";
+import { parseConfig, parseScenarios, scenarioFile } from "./config.js";
 import { replay, startGate } from "./loop.js";
 import { HttpError, newId, now } from "./util.js";
 
@@ -72,10 +72,21 @@ export async function markReady(env, id) {
   if (!changed.meta.changes) return;
   const config = JSON.parse(v.config);
   const production = (await env.DB.prepare("SELECT production FROM projects WHERE name = ?").bind(v.project).first())?.production;
-  const gated = v.promote && config.gate && production && production !== id && (await startGate(env, v.project, id, config, production));
+  const gated = v.promote && config.gate && production && production !== id && (await startGate(env, v.project, id, config, production, await scenariosOf(env, id, config)));
   if (v.promote && !gated) await env.DB.prepare("UPDATE projects SET production = ? WHERE name = ?").bind(id, v.project).run();
   const r = JSON.parse(v.on_ready ?? "null")?.replay;
   if (r?.agent) await replay(env, v.project, r.agent, id, r.last).catch((e) => console.error(`replay after ${id}: ${e.message}`));
+}
+
+/** Each agent's scenarios from scenarios/<agent>.json in the version, already checked at deploy: {agent: [scenario]}. */
+export async function scenariosOf(env, id, config) {
+  const files = await versionFiles(env, id);
+  const out = {};
+  for (const a of config.agents) {
+    const sha = files.get(scenarioFile(a.name));
+    if (sha) out[a.name] = parseScenarios(await blobText(env, sha), a).scenarios;
+  }
+  return out;
 }
 
 export async function versionMeta(env, id) {
