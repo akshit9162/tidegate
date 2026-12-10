@@ -10,6 +10,7 @@ replays the last real inputs on the new version and the live one, and promotes t
 does no worse.
 
 ```text
+$ tidegate deploy
 Blocked: worse than the live version on 2 real inputs. The live version stays.
   reply: short 100% (live 100%), no_promises 0% (live 100%)
     worse: eval no_promises passes 0% vs 100% live
@@ -69,10 +70,6 @@ Blocked: worse than the live version on 2 real inputs. The live version stays.
 </tr>
 </table>
 
-Limits, said plainly: the gate compares small samples, so it catches large regressions, not small
-ones; and replays rerun the agent for real, so an agent with side effects must check
-`TIDEGATE_TRIGGER=replay`. See [where Tidegate is behind](docs/comparisons.md#where-tidegate-is-behind).
-
 ## How it fits together
 
 <picture>
@@ -83,13 +80,30 @@ ones; and replays rerun the agent for real, so an agent with side effects must c
 ## Used for real
 
 pr-steward answers review comments and CI failures on my open-source pull requests. It has run on
-Tidegate unattended since 26 November 2026.
+Tidegate unattended since 26 November 2026. Counts as of 10 December 2026:
 
 | | |
 |---|---|
-| Runs | 571 checks for new events, 39 fix attempts, 9 deployed versions |
+| Runs | 716 checks for new events, 50 fix attempts, 12 deployed versions |
 | Acted | 6 review replies, 1 merge of `main` to resolve a conflict |
-| Held back | 7 fixes stopped by its own checks, 3 conflicts left for a person |
+| Held back | 11 times it stopped and asked me: fixes that failed its own checks, conflicts it would not resolve |
+
+Where this is thin:
+- **Small samples.** The gate replays a handful of inputs, so it catches large regressions, not small ones.
+- **One real user so far.** The numbers above are one agent, run by me.
+- **Replays run the agent for real.** An agent with side effects must check `TIDEGATE_TRIGGER=replay`.
+- **A false alarm, fixed.** Until 10 December the gate blocked two good pr-steward versions because
+  checks that only some paths report were counted as dropped.
+
+More in [where Tidegate is behind](docs/comparisons.md#where-tidegate-is-behind).
+
+### Tested on
+
+| | |
+|---|---|
+| Local | macOS 26.5, Node 24, Docker 29 (`tidegate dev`, `tidegate runner --isolate docker`) |
+| CI | Ubuntu, Node 22 |
+| Cloud | Cloudflare Workers, D1 and R2 via Wrangler 4.166 |
 
 ## Try it in two minutes
 
