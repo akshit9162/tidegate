@@ -34,6 +34,22 @@ Rules Tidegate checks on every output. The agent never grades itself on these.
 `path` is a dot path into the output (`draft.subject`, `items.0`). A rule fails when the path is
 missing, unless it has `"required": false`. `max_length` and `min_length` count characters, or items
 in a list. `matches` and `not_matches` are regular expressions, matched in any case.
+`max` and `min` bound a number. `each_has` lists fields that every item of a list must have, non-empty.
+
+Two rules worth adding to any agent that writes code or reviews it. Report your diff size and your
+findings in the output, and let the gate hold the agent to them:
+
+```json
+"expect": {
+  "small":  {"path": "diff.impl_added", "max": 120},
+  "tested": {"path": "diff.test_added", "min": 1},
+  "proven": {"path": "findings", "each_has": ["repro"]}
+}
+```
+
+`small` catches a fix that grew far past its task. `proven` drops review findings that come with no
+failing test or script a user could run, which are the invented edge cases a reviewer finds when asked
+to find something.
 
 Each rule becomes an eval named `expect.<name>`. A failed rule flags the run for review, counts in the
 scorecard, and is compared in the gate. A version is checked against its own rules. If the live version

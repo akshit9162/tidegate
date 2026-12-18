@@ -24,6 +24,22 @@ test("expect rules are checked by Tidegate on every output, as expect.<name> eva
   assert.equal(withExpect({ evals: { own: true } }, { x: { path: "y", required: true } }).evals.own, true, "the agent's own evals stay");
 });
 
+test("expect max/min bound a number and each_has needs a field on every list item", () => {
+  const expect = {
+    budget: { path: "diff.impl_added", max: 120 },
+    tested: { path: "diff.test_added", min: 1 },
+    proven: { path: "findings", each_has: ["repro"] },
+  };
+  const good = withExpect({ diff: { impl_added: 40, test_added: 25 }, findings: [{ title: "off by one", repro: "test/x.test.js" }] }, expect).evals;
+  assert.deepEqual(Object.values(good).map((e) => e.pass), [true, true, true]);
+  const bad = withExpect({ diff: { impl_added: 800, test_added: 0 }, findings: [{ title: "ok", repro: "t" }, { title: "AZ outage", repro: "" }] }, expect).evals;
+  assert.equal(bad["expect.budget"].why, "diff.impl_added is 800; at most 120");
+  assert.equal(bad["expect.tested"].why, "diff.test_added is 0; at least 1");
+  assert.equal(bad["expect.proven"].why, "findings.1 has no repro");
+  assert.equal(withExpect({ findings: [] }, expect).evals["expect.proven"].pass, true, "no findings is fine");
+  assert.match(cfg({ agent: { expect: { x: { path: "a", max: "10" }, y: { path: "b", each_has: [] } } } }).problems.join("\n"), /"max" is a number[\s\S]*"each_has" lists/);
+});
+
 test("expect, probe and compare are checked in tidegate.json", () => {
   const ok = cfg({ agent: { expect: { short: { path: "reply", max_length: 600 } } }, project: { gate: { probe: { same: ["label"], field: "ticket", kinds: ["repeat", "injection"] }, compare: "Which reply is better?" }, judge: { provider: "jev", questions: { q: { type: "noul", instructions: "ok?" } } } } });
   assert.deepEqual(ok.problems, []);

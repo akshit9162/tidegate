@@ -24,7 +24,7 @@ const KEYS = {
   calls: ["min", "max", "args"],
   view: ["title", "panels", "ui"],
   panel: ["type", "label", "from", "to", "subject", "body", "columns", "name"],
-  rule: ["path", "required", "max_length", "min_length", "one_of", "matches", "not_matches"],
+  rule: ["path", "required", "max_length", "min_length", "max", "min", "each_has", "one_of", "matches", "not_matches"],
   probe: ["same", "field", "kinds"],
   on: ["github"],
   github: ["events", "secret"],
@@ -157,7 +157,8 @@ const RULE_EXAMPLE = '{"short": {"path": "reply", "max_length": 600}}';
 /**
  * An agent's "expect": rules Tidegate checks on every output, each an eval named expect.<name>.
  * A rule: { path (dot path into the output; "" for all of it), required (default true), max_length,
- * min_length (characters, or items of a list), one_of [values], matches, not_matches (regex, any case) }.
+ * min_length (characters, or items of a list), max, min (numbers), each_has [fields every item of a list must
+ * have, non-empty: e.g. every review finding has a "repro"], one_of [values], matches, not_matches (regex, any case) }.
  */
 function parseExpect(expect, where, problems) {
   if (expect == null) return null;
@@ -173,13 +174,15 @@ function parseExpect(expect, where, problems) {
     unknownKeys(r, "rule", at, problems);
     if (typeof (r.path ?? "") !== "string") problems.push(`${at}: "path" is a dot path into the output, e.g. "reply" or "draft.subject"`);
     for (const k of ["max_length", "min_length"]) if (r[k] != null && !(Number.isInteger(r[k]) && r[k] >= 0)) problems.push(`${at}: "${k}" is a whole number`);
+    for (const k of ["max", "min"]) if (r[k] != null && typeof r[k] !== "number") problems.push(`${at}: "${k}" is a number`);
+    if (r.each_has != null && !(Array.isArray(r.each_has) && r.each_has.length && r.each_has.every((k) => typeof k === "string" && k))) problems.push(`${at}: "each_has" lists the fields every item must have, e.g. ["repro"]`);
     if (r.one_of != null && !(Array.isArray(r.one_of) && r.one_of.length)) problems.push(`${at}: "one_of" lists the allowed values`);
     for (const k of ["matches", "not_matches"]) {
       if (r[k] == null) continue;
       try { new RegExp(r[k], "i"); } catch { problems.push(`${at}: "${k}" is not a valid regular expression`); }
     }
-    if (![r.max_length, r.min_length, r.one_of, r.matches, r.not_matches].some((x) => x != null) && r.required == null) problems.push(`${at}: says nothing to check; add max_length, min_length, one_of, matches, not_matches or required`);
-    rules[name] = { path: r.path ?? "", required: r.required !== false, max_length: r.max_length ?? null, min_length: r.min_length ?? null,
+    if (![r.max_length, r.min_length, r.max, r.min, r.each_has, r.one_of, r.matches, r.not_matches].some((x) => x != null) && r.required == null) problems.push(`${at}: says nothing to check; add max_length, min_length, max, min, each_has, one_of, matches, not_matches or required`);
+    rules[name] = { path: r.path ?? "", required: r.required !== false, max_length: r.max_length ?? null, min_length: r.min_length ?? null, max: r.max ?? null, min: r.min ?? null, each_has: r.each_has ?? null,
       one_of: r.one_of ?? null, matches: r.matches ?? null, not_matches: r.not_matches ?? null };
   }
   return Object.keys(rules).length ? rules : null;

@@ -26,6 +26,14 @@ export function checkRule(rule, output) {
   if (v === undefined || v === null) return rule.required === false ? { pass: true } : { pass: false, why: `${rule.path || "output"} is missing` };
   if (rule.max_length != null && size(v) > rule.max_length) return { pass: false, why: `${rule.path} is ${size(v)} long; at most ${rule.max_length}` };
   if (rule.min_length != null && size(v) < rule.min_length) return { pass: false, why: `${rule.path} is ${size(v)} long; at least ${rule.min_length}` };
+  if (rule.max != null && !(Number(v) <= rule.max)) return { pass: false, why: `${rule.path} is ${text(v).slice(0, 30)}; at most ${rule.max}` };
+  if (rule.min != null && !(Number(v) >= rule.min)) return { pass: false, why: `${rule.path} is ${text(v).slice(0, 30)}; at least ${rule.min}` };
+  if (rule.each_has) {
+    if (!Array.isArray(v)) return { pass: false, why: `${rule.path} is not a list` };
+    const empty = (x) => x == null || x === "" || (Array.isArray(x) && !x.length);
+    const bad = v.findIndex((item) => rule.each_has.some((k) => empty(at(item, k))));
+    if (bad >= 0) return { pass: false, why: `${rule.path}.${bad} has no ${rule.each_has.find((k) => empty(at(v[bad], k)))}` };
+  }
   if (rule.one_of && !rule.one_of.some((o) => JSON.stringify(o) === JSON.stringify(v))) return { pass: false, why: `${rule.path} is ${text(v).slice(0, 60)}, not one of the allowed values` };
   if (rule.matches && !new RegExp(rule.matches, "i").test(text(v))) return { pass: false, why: `${rule.path} does not match /${rule.matches}/` };
   if (rule.not_matches) {
