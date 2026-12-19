@@ -83,6 +83,12 @@ in every gate, judged as its own group:
 
 Pinning a replay pins the real run it reran. Up to 50 pins per agent are replayed.
 
+`tidegate pin RUN --incident` marks a run that went badly in production. Every gate replays it too, and
+blocks unless the new version catches it: its replay is sent for review or fails an eval. A crash does not
+count. Averages can't hide a repeat of the one mistake you already paid for. When a later version truly fixes
+the behaviour, so the input no longer needs catching, `tidegate unpin RUN` and pin it again without
+`--incident`.
+
 ## Edit size
 
 When you correct an output (`tidegate correct`), the scorecard records how much of it you changed: the
