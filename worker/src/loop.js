@@ -222,7 +222,7 @@ export async function replay(env, project, agent, version, last = 10) {
 
 async function pinnedSources(env, project, agent) {
   return (await env.DB.prepare(
-    "SELECT r.id, r.input FROM pins p JOIN runs r ON r.id = p.run WHERE p.project = ? AND p.agent = ? AND r.input IS NOT NULL ORDER BY p.at DESC LIMIT 50",
+    "SELECT r.id, r.input, (SELECT 1 FROM incidents i WHERE i.run = r.id) AS incident FROM pins p JOIN runs r ON r.id = p.run WHERE p.project = ? AND p.agent = ? AND r.input IS NOT NULL ORDER BY p.at DESC LIMIT 50",
   ).bind(project, agent).all()).results;
 }
 
@@ -250,7 +250,7 @@ export async function startGate(env, project, candidate, config, production, sce
   }
   const probe = config.gate.probe;
   let queued = 0, inputs = 0;
-  const failed = [], pinned = [], probes = {};
+  const failed = [], pinned = [], incidents = [], probes = {};
   for (const agent of names) {
     const pins = await pinnedSources(env, project, agent);
     const pinIds = new Set(pins.map((s) => s.id));
@@ -258,6 +258,7 @@ export async function startGate(env, project, candidate, config, production, sce
     const wrong = config.gate.replay_failed ? await failedSources(env, project, agent, config.gate.replay_failed, new Set([...recent, ...pins].map((s) => s.id))) : [];
     failed.push(...wrong.map((s) => s.id));
     pinned.push(...pins.map((s) => s.id));
+    incidents.push(...pins.filter((s) => s.incident === 1).map((s) => s.id));
     const recentIds = new Set(recent.map((s) => s.id));
     for (const s of [...recent, ...wrong, ...pins]) {
       const input = JSON.parse(s.input);
@@ -287,7 +288,7 @@ export async function startGate(env, project, candidate, config, production, sce
   const scenarioRules = Object.fromEntries(Object.entries(scenarios).filter(([a]) => names.includes(a))
     .map(([a, list]) => [a, Object.fromEntries(list.map(({ input: _i, name, ...rest }) => [name, rest]))]));
   await env.DB.prepare("UPDATE versions SET gate = ? WHERE id = ?").bind(JSON.stringify({
-    status: "replaying", against: production, inputs, runs: queued, failed, pinned, probes, probe_same: probe?.same ?? [], scenarios: scenarioRules,
+    status: "replaying", against: production, inputs, runs: queued, failed, pinned, incidents, probes, probe_same: probe?.same ?? [], scenarios: scenarioRules,
     tolerance: config.gate.tolerance, judge: config.judge?.gate === true,
     compare: config.gate.compare ? { instructions: config.gate.compare, run: null } : null,
   }), candidate).run();
@@ -299,7 +300,7 @@ export async function startGate(env, project, candidate, config, production, sce
  * replay_of is in `failed` or `pinned` are judged as their own groups. `compare` is the side-by-side
  * judge's result: { winners: [{agent, winner: cand | live | same}] } or { error }.
  */
-export function judgeGate(runs, candidate, { tolerance = 0, failed = [], pinned = [], compare = null, defined = null } = {}) {
+export function judgeGate(runs, candidate, { tolerance = 0, failed = [], pinned = [], incidents = [], compare = null, defined = null } = {}) {
   const side = (rs) => {
     const card = scorecard(rs.map((r) => ({ ...r, kind: "agent", trigger: "live" })))[0];
     return card ? { runs: card.runs, ok_rate: card.ok_rate, evals: card.evals } : { runs: 0, ok_rate: null, evals: {} };
@@ -328,7 +329,7 @@ export function judgeGate(runs, candidate, { tolerance = 0, failed = [], pinned 
     }
     return { cand, live, worse, unreached };
   };
-  const wrong = new Set(failed), pins = new Set(pinned);
+  const wrong = new Set(failed), pins = new Set(pinned), incidentSet = new Set(incidents);
   const agents = [];
   for (const agent of [...new Set(runs.map((r) => r.agent))].sort()) {
     const mine = runs.filter((r) => r.agent === agent);
@@ -348,6 +349,14 @@ export function judgeGate(runs, candidate, { tolerance = 0, failed = [], pinned 
       entry.pinned = { inputs: new Set(pinnedRuns.map((r) => r.replay_of)).size };
       entry.worse.push(...judge(pinnedRuns, " on pinned inputs").worse);
     }
+    // An incident is an input that went badly in production. The candidate catches it when its replay is
+    // flagged for review or fails an eval; letting it through again blocks the gate, whatever the averages say.
+    const incidentRuns = mine.filter((r) => incidentSet.has(r.replay_of) && r.version === candidate);
+    if (incidentRuns.length) {
+      const missed = incidentRuns.filter((r) => !caught(r)).map((r) => r.replay_of);
+      entry.incidents = { inputs: incidentRuns.length, caught: incidentRuns.length - missed.length };
+      for (const id of missed) entry.worse.push(`incident ${id} went through again: its replay was neither flagged nor failed an eval`);
+    }
     const scenarioRuns = mine.filter(isScenario);
     if (scenarioRuns.length) {
       const passed = (pick) => scenarioRuns.filter((r) => pick(r.version) && !wentWrong(r)).length;
@@ -366,6 +375,9 @@ export function judgeGate(runs, candidate, { tolerance = 0, failed = [], pinned 
 }
 
 const pctText = (x) => (x == null ? "-" : `${Math.round(x * 100)}%`);
+
+/** A replay caught an incident: sent for review, or an eval failed. A crash is not a catch. */
+const caught = (r) => r.status === "ok" && (Boolean(r.flags && JSON.parse(r.flags).length) || evalEntries(r.output).some(([, v]) => v.pass === false));
 
 /** The pairs the side-by-side judge compares: inputs where both versions' first replay finished ok. */
 function comparePairs(runs, candidate, probes) {
@@ -388,7 +400,7 @@ export async function settleGates(env, only = null) {
   const open = (await env.DB.prepare(`SELECT id, project, gate FROM versions WHERE gate LIKE '%"status":"replaying"%' ${only ? "AND id = ?" : ""}`)
     .bind(...(only ? [only] : [])).all()).results;
   for (const v of open) {
-    const runs = (await env.DB.prepare("SELECT id, kind, agent, version, status, input, output, judge, replay_of FROM runs WHERE gate = ?").bind(v.id).all()).results;
+    const runs = (await env.DB.prepare("SELECT id, kind, agent, version, status, input, output, judge, replay_of, flags FROM runs WHERE gate = ?").bind(v.id).all()).results;
     if (runs.some((r) => ["queued", "running"].includes(r.status))) continue;
     const gate = JSON.parse(v.gate);
     const probes = gate.probes ?? {};
@@ -429,7 +441,7 @@ export async function settleGates(env, only = null) {
       });
     const evalNames = [...new Set(agentRuns.filter((r) => r.version !== v.id).flatMap((r) => Object.keys(r.output?.evals ?? {})))];
     const defined = await namesInVersion(env, v.id, evalNames);
-    const verdict = { ...gate, ...judgeGate(agentRuns, v.id, { tolerance: gate.tolerance ?? 0, failed: gate.failed ?? [], pinned: gate.pinned ?? [], compare, defined }) };
+    const verdict = { ...gate, ...judgeGate(agentRuns, v.id, { tolerance: gate.tolerance ?? 0, failed: gate.failed ?? [], pinned: gate.pinned ?? [], incidents: gate.incidents ?? [], compare, defined }) };
     const won = await env.DB.prepare("UPDATE versions SET gate = ? WHERE id = ? AND gate = ?").bind(JSON.stringify(verdict), v.id, v.gate).run();
     if (won.meta.changes && verdict.status === "passed") {
       await env.DB.prepare("UPDATE projects SET production = ? WHERE name = ? AND production = ?").bind(v.id, v.project, gate.against).run();

@@ -114,6 +114,15 @@ CREATE TABLE IF NOT EXISTS pins (
 );
 CREATE INDEX IF NOT EXISTS pins_project ON pins(project, agent);
 
+-- Pinned inputs that went badly in production (an incident): every gate replays them, and the candidate
+-- must catch each one, flagging it for review or failing an eval, or the gate blocks.
+CREATE TABLE IF NOT EXISTS incidents (
+  run TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+
 -- Tool calls an agent made to its mock tools ($TIDEGATE_TOOLS) during a replay, in order.
 CREATE TABLE IF NOT EXISTS tool_calls (
   id TEXT PRIMARY KEY,

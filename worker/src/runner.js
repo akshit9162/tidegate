@@ -33,6 +33,26 @@ export function followUp(output) {
   return { delay, input: f.input ?? null };
 }
 
+/**
+ * The output's {"outcome": {"good": true | false, "note": "..."}}: what happened after an earlier run, as a
+ * follow-up found it (CI went green, the bug came back). Recorded on the run that started the follow-up chain,
+ * exactly as `tidegate outcome` would. null, { good, note }, or { problem }.
+ */
+export function outcomeReport(output) {
+  const o = output?.outcome;
+  if (o == null) return null;
+  if (typeof o !== "object" || Array.isArray(o) || typeof o.good !== "boolean") return { problem: 'the output\'s "outcome" was ignored: it is {"good": true | false, "note": "..."}' };
+  return { good: o.good, note: String(o.note ?? "").slice(0, 4000) };
+}
+
+/** The run a follow-up chain started from: walk parents while they are follow-ups. */
+async function chainRoot(env, run) {
+  let r = run;
+  for (let i = 0; r?.trigger === "follow_up" && r.parent && i < MAX_FOLLOW_UPS + 1; i++)
+    r = await env.DB.prepare("SELECT id, project, trigger, parent FROM runs WHERE id = ?").bind(r.parent).first();
+  return r;
+}
+
 async function queueFollowUp(env, run, { delay, input }, t) {
   let depth = 0;
   for (let r = run; r?.trigger === "follow_up" && depth < MAX_FOLLOW_UPS; depth++)
@@ -157,6 +177,15 @@ async function done(env, request, id) {
   }
   if (run.gate) await settleGates(env, run.gate);
   if (run.trigger === "replay") return json({ status });
+  const reported = run.kind === "agent" && kept_output != null ? outcomeReport(output) : null;
+  if (reported?.problem) problems.push(reported.problem);
+  else if (reported) {
+    const root = await chainRoot(env, run);
+    if (run.trigger !== "follow_up" || !root || root.id === run.id || root.project !== run.project) problems.push('the output\'s "outcome" was ignored: only a follow-up run can report what happened to the run that asked for it');
+    else await env.DB.prepare("INSERT INTO outcomes (run, project, good, note, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (run) DO UPDATE SET good = excluded.good, note = excluded.note, at = excluded.at")
+      .bind(root.id, run.project, reported.good ? 1 : 0, reported.note || `reported by follow-up ${run.id}`, t).run();
+    if (problems.length) await env.DB.prepare("UPDATE runs SET problems = ? WHERE id = ?").bind(JSON.stringify(problems), id).run();
+  }
   // Keep state even from a failed run, so work already done is not repeated.
   const { config } = await versionMeta(env, run.version);
   for (const [path, sha] of Object.entries(state)) {

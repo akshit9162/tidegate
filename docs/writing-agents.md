@@ -28,6 +28,13 @@
   See [scenarios](evals.md#scenarios-tidegate-scenarios-agent).
 - `{"follow_up": {"in": "20m", "input": {...}}}` in the output runs the agent again later, for example to
   check CI on a commit it pushed. From 1 minute to 1 day ahead, at most 5 in a row; replays never follow up.
+- `{"outcome": {"good": true, "note": "CI green on abc123"}}` in a follow-up's output records what happened
+  to the run that started the chain, the same as `tidegate outcome RUN good`. Use it to check your own work
+  later (did CI pass, did the bug stay fixed) so outcomes, and the scorecard's judge≈outcome, fill in without
+  anyone typing them. Only follow-up runs can report one.
+- `"model": "claude-opus-5-5"` on an agent in tidegate.json says which model it runs. With a judge, Tidegate
+  then refuses a judge from the same vendor (a model does not grade its own vendor's work) unless the judge
+  has `"same_vendor": true`.
 
 ## Examples
 | Example | What it shows |

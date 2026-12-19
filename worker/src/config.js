@@ -17,7 +17,7 @@ export function seconds(text) {
 
 const KEYS = {
   project: ["agents", "state", "checks", "gate", "image", "judge"],
-  agent: ["name", "run", "description", "every", "http", "public", "timeout", "secrets", "review", "examples", "trace", "on", "expect", "view", "tools"],
+  agent: ["name", "run", "description", "every", "http", "public", "timeout", "secrets", "review", "examples", "trace", "on", "expect", "view", "tools", "model"],
   tool: ["description", "effect", "returns"],
   scenario: ["name", "kind", "input", "tools", "expect", "calls"],
   mock: ["returns", "fail"],
@@ -30,7 +30,7 @@ const KEYS = {
   github: ["events", "secret"],
   review: ["then", "when", "min_confidence"],
   gate: ["replay", "replay_failed", "agents", "tolerance", "min_inputs", "probe", "compare"],
-  judge: ["provider", "model", "url", "key", "agents", "gate", "questions"],
+  judge: ["provider", "model", "url", "key", "agents", "gate", "questions", "same_vendor"],
   question: ["type", "instructions", "pass", "threshold", "criteria", "min"],
 };
 
@@ -113,7 +113,7 @@ export function parseConfig(text) {
     const examples = a.examples ?? 5;
     if (!Number.isInteger(examples) || examples < 0 || examples > 20) problems.push(`${where}: "examples" is a whole number from 0 to 20`);
     agents.push({ name: a.name, run: a.run, description: String(a.description ?? ""), every, http: a.http !== false, public: a.public === true, timeout, secrets, review,
-      examples, trace: a.trace !== false, on: parseOn(a.on, where, problems), expect: parseExpect(a.expect, where, problems), view: parseView(a.view, where, problems),
+      examples, trace: a.trace !== false, model: a.model == null ? null : String(a.model), on: parseOn(a.on, where, problems), expect: parseExpect(a.expect, where, problems), view: parseView(a.view, where, problems),
       tools: parseTools(a.tools, where, problems) });
   }
   if (new Set(agents.map((a) => a.name)).size !== agents.length) problems.push("tidegate.json: agent names must be unique");
@@ -148,6 +148,14 @@ export function parseConfig(text) {
   } else if (raw.gate != null && raw.gate !== false) problems.push('tidegate.json: "gate" is true, or {"replay": 10, "replay_failed": 5, "agents": [...], "tolerance": 0}');
   const image = raw.image == null ? null : String(raw.image);
   const judge = raw.judge == null ? null : parseJudge(raw.judge, agents, problems);
+  if (judge && !judge.same_vendor) {
+    // A model does not grade its own work: the judge must come from another vendor than any agent it judges.
+    const theirs = vendorOf(judge.model);
+    for (const a of agents.filter((a) => a.model && (!judge.agents || judge.agents.includes(a.name)))) {
+      if (theirs && vendorOf(a.model) === theirs)
+        problems.push(`tidegate.json: the judge (${judge.model}) and agent "${a.name}" (${a.model}) are both ${theirs} models; a model should not grade its own vendor's work. Use another vendor's judge, or set "same_vendor": true in "judge" to accept it.`);
+    }
+  }
   if (gate?.compare && !judge) problems.push('tidegate.json: gate "compare" asks the judge, so it needs a "judge" with a provider');
   return { config: { agents, state, checks: (raw.checks ?? []).map(String), gate, image, judge }, problems };
 }
@@ -391,5 +399,23 @@ function parseJudge(j, agents, problems) {
       questions[name] = { type: "score", instructions: q.instructions, criteria: q.criteria, min: q.min ?? null };
     } else problems.push(`${at}: "type" is noul, choice or score`);
   }
-  return { provider, model, url: j.url ?? null, key: j.key ?? null, agents: j.agents ?? null, gate: j.gate === true, questions };
+  if (j.same_vendor != null && typeof j.same_vendor !== "boolean") problems.push(`${where}: "same_vendor" is true or false`);
+  return { provider, model, url: j.url ?? null, key: j.key ?? null, agents: j.agents ?? null, gate: j.gate === true, same_vendor: j.same_vendor === true, questions };
+}
+
+const VENDORS = [
+  [/^(claude|anthropic|opus|sonnet|haiku|fable)\b/, "Anthropic"],
+  [/^(gpt|o\d|chatgpt|openai|codex)\b/, "OpenAI"],
+  [/^(gemini|gemma|google)\b/, "Google"],
+  [/^(llama|meta)\b/, "Meta"],
+  [/^(mistral|mixtral|codestral|magistral|ministral)\b/, "Mistral"],
+  [/^(qwen|qwq)/, "Alibaba"],
+  [/^deepseek\b/, "DeepSeek"],
+  [/^(grok|xai)\b/, "xAI"],
+];
+
+/** The vendor behind a model id, e.g. "claude-opus-5-5", "openai/gpt-5", "gemini-decision-1"; null if unknown. */
+export function vendorOf(model) {
+  const id = String(model ?? "").toLowerCase().split(/[/:]/).find((p) => VENDORS.some(([re]) => re.test(p))) ?? "";
+  return VENDORS.find(([re]) => re.test(id))?.[1] ?? null;
 }

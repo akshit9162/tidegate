@@ -200,13 +200,15 @@ async function pin(env, request, id, on) {
   if (!source || source.kind !== "agent" || source.input == null) throw new HttpError(400, `run ${id} has no input to replay`);
   if (!on) {
     await env.DB.prepare("DELETE FROM pins WHERE run = ?").bind(source.id).run();
+    await env.DB.prepare("DELETE FROM incidents WHERE run = ?").bind(source.id).run();
     return json({ run: source.id, pinned: false });
   }
-  const { note = "" } = await body(request).catch(() => ({}));
+  const { note = "", incident = false } = await body(request).catch(() => ({}));
+  if (incident) await env.DB.prepare("INSERT INTO incidents (run, project, agent, at) VALUES (?, ?, ?, ?) ON CONFLICT (run) DO NOTHING").bind(source.id, source.project, source.agent, now()).run();
   await env.DB.prepare("INSERT INTO pins (run, project, agent, note, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (run) DO UPDATE SET note = excluded.note")
     .bind(source.id, source.project, source.agent, String(note).slice(0, 4000), now()).run();
   const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM pins WHERE project = ? AND agent = ?").bind(source.project, source.agent).first();
-  return json({ run: source.id, agent: source.agent, pinned: true, pins: n.n });
+  return json({ run: source.id, agent: source.agent, pinned: true, incident: Boolean(incident), pins: n.n });
 }
 
 /** Reviewers' notes on runs they rejected, revised or corrected, for turning into checks. */

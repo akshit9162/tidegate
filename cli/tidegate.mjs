@@ -717,7 +717,8 @@ const USAGE = `tidegate <command>
   replay AGENT VERSION [--last N]                rerun AGENT's last N real inputs on VERSION (deploy it with --no-promote)
   promote VERSION                                make VERSION the live one
   outcome RUN good|bad [--note TEXT]             what happened after a run (a reply came, the customer came back)
-  pin RUN [--note TEXT] | unpin RUN              every gate replays a pinned run's input, as its own group
+  pin RUN [--note TEXT] [--incident] | unpin RUN every gate replays a pinned run's input, as its own group; an
+                                                 --incident must be caught (flagged or an eval fails) or it blocks
   suggest-evals [AGENT]                          turn your review notes into judge questions for tidegate.json
   scenarios AGENT [--count 40] [--model M] [--url URL]
                                                  write test inputs to scenarios/AGENT.json for the gate to replay, using
@@ -891,8 +892,9 @@ async function main(argv) {
       const note = flag("--note") ?? "";
       const p = await here();
       if (!rest[0]) throw new CliError("TG_USAGE", `usage: tidegate ${cmd} RUN`, 2);
-      const r = await call(cmd === "pin" ? "POST" : "DELETE", `/api/runs/${rest[0]}/pin`, { token: await tokenFor(p), body: cmd === "pin" ? { note } : undefined });
-      console.log(r.pinned ? `Pinned ${r.run}: every gate replays its input (${r.pins} pinned for ${r.agent}).` : `Unpinned ${r.run}.`);
+      const incident = has("--incident");
+      const r = await call(cmd === "pin" ? "POST" : "DELETE", `/api/runs/${rest[0]}/pin`, { token: await tokenFor(p), body: cmd === "pin" ? { note, incident } : undefined });
+      console.log(!r.pinned ? `Unpinned ${r.run}.` : r.incident ? `Pinned ${r.run} as an incident: every gate replays it, and blocks unless the new version flags it or fails an eval (${r.pins} pinned for ${r.agent}).` : `Pinned ${r.run}: every gate replays its input (${r.pins} pinned for ${r.agent}).`);
       return;
     }
     case "suggest-evals": {
