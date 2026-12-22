@@ -314,3 +314,38 @@ test("namesInVersion finds eval names as whole words in a version's text files",
   const none = await namesInVersion(env, "v-names-test", ["confidence_x"]);
   assert.equal(none.size, 0);
 });
+
+test("a raven-1 judge on OpenRouter gets the run as a conversation", async () => {
+  const { judgeRun, trajectory } = await import("../cli/judge.mjs");
+  const judge = parseConfig(JSON.stringify({ agents: [{ name: "a", run: "x" }], judge: { ...JUDGE, provider: "openrouter" } })).config.judge;
+  assert.equal(judge.model, "langchain/raven-1");
+  const answers = { rude: { type: "noul", noul: 0.2 }, team: { type: "choice", choice: "tech", probabilities: { billing: 0, tech: 1, spam: 0 } },
+    quality: { type: "score", score: 2 } };
+  const seen = [];
+  const r = await judgeRun(judge, "k3", { input: { ticket: "app crashes" }, output: "Sent to tech." }, fakeFetch({ model: "langchain/raven-1-20261208", answers, usage: { input_tokens: 40, output_tokens: 0 } }, seen));
+  assert.equal(seen[0].url, "https://openrouter.ai/api/v1/decisions");
+  assert.equal(seen[0].headers.authorization, "Bearer k3");
+  assert.deepEqual(seen[0].body.state, [{ role: "user", content: '{\n "ticket": "app crashes"\n}' }, { role: "assistant", content: "Sent to tech." }]);
+  assert.deepEqual([r.model, r.results.rude.pass, r.results.team.pass, r.results.quality.pass], ["langchain/raven-1-20261208", true, true, true]);
+
+  const transcript = [{ role: "assistant", content: "", tool_calls: [{ id: "1", type: "function", function: { name: "rm", arguments: "{}" } }] }, { role: "tool", tool_call_id: "1", content: "ok" }];
+  assert.deepEqual(trajectory({ input: "fix it", output: transcript }), [{ role: "user", content: "fix it" }, ...transcript], "a transcript goes through as it is");
+  assert.deepEqual(trajectory("Which reply is better?"), [{ role: "user", content: "Which reply is better?" }], "text Tidegate wrote goes as one message");
+});
+
+test("raven-1 counts as LangChain's model for the judge's vendor rule", async () => {
+  const { vendorOf } = await import("../worker/src/config.js");
+  assert.equal(vendorOf("langchain/raven-1"), "LangChain");
+  const ok = parseConfig(JSON.stringify({ agents: [{ name: "a", run: "x", model: "claude-opus-5-5" }], judge: { ...JUDGE, provider: "openrouter" } }));
+  assert.ok(!ok.problems?.some((p) => /grade its own vendor/.test(p)), "a Claude agent may be judged by raven-1");
+});
+
+test("a score passes on where its probability sits, not on the expected level", async () => {
+  const { grade } = await import("../cli/judge.mjs");
+  const q = { type: "score", criteria: ["not fixed", "partly", "fully"], min: 2 };
+  assert.equal(grade(q, { score: 1.82, probabilities: { 0: 0.05, 1: 0.08, 2: 0.87 } }).pass, true, "87% on the top level passes");
+  assert.equal(grade(q, { score: 1.4, probabilities: { 0: 0.1, 1: 0.4, 2: 0.5 } }).pass, true);
+  assert.equal(grade(q, { score: 1.3, probabilities: { 0: 0.1, 1: 0.5, 2: 0.4 } }).pass, false);
+  assert.equal(grade(q, { score: 1.97 }).pass, true, "without probabilities, the nearest level");
+  assert.equal(grade(q, { score: 1.4 }).pass, false);
+});

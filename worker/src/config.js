@@ -350,11 +350,11 @@ function parseOn(on, where, problems) {
   return { github: { events, secret: g?.secret ?? null } };
 }
 
-export const JUDGE_PROVIDERS = { jev: "jev-latest", gemini: "gemini-decision-1", openai: null };
+export const JUDGE_PROVIDERS = { jev: "jev-latest", gemini: "gemini-decision-1", openrouter: "langchain/raven-1", openai: null };
 
 /**
  * tidegate.json "judge": a decision model that answers typed questions about each finished run.
- * { provider: jev | gemini | openai (any OpenAI-compatible server), model, url, key (a secret name),
+ * { provider: jev | gemini | openrouter | openai (any OpenAI-compatible server), model, url, key (a secret name),
  *   agents (default all), gate (judge answers count in the deploy gate; default false), questions }.
  * A question is TypeSafe's and Google's shape, plus when it passes:
  *   noul:   { instructions, pass: "yes" | "no" (the good answer, default "yes"), threshold (default 0.5) }
@@ -364,12 +364,12 @@ export const JUDGE_PROVIDERS = { jev: "jev-latest", gemini: "gemini-decision-1",
 function parseJudge(j, agents, problems) {
   const where = 'tidegate.json: "judge"';
   if (typeof j !== "object" || Array.isArray(j)) {
-    problems.push(`${where} is an object: {"provider": "jev" | "gemini" | "openai", "questions": {...}}`);
+    problems.push(`${where} is an object: {"provider": "jev" | "gemini" | "openrouter" | "openai", "questions": {...}}`);
     return null;
   }
   unknownKeys(j, "judge", where, problems);
   const provider = j.provider;
-  if (!(provider in JUDGE_PROVIDERS)) problems.push(`${where}: "provider" is jev, gemini or openai (any OpenAI-compatible server, such as vLLM or Ollama)`);
+  if (!(provider in JUDGE_PROVIDERS)) problems.push(`${where}: "provider" is jev, gemini, openrouter or openai (any OpenAI-compatible server, such as vLLM or Ollama)`);
   const model = j.model ?? JUDGE_PROVIDERS[provider] ?? null;
   if (!model) problems.push(`${where}: "model" names the model to ask`);
   if (provider === "openai" && !j.url) problems.push(`${where}: "url" is the OpenAI-compatible server's base URL, e.g. http://localhost:11434/v1`);
@@ -412,6 +412,7 @@ const VENDORS = [
   [/^(qwen|qwq)/, "Alibaba"],
   [/^deepseek\b/, "DeepSeek"],
   [/^(grok|xai)\b/, "xAI"],
+  [/^(langchain|raven)\b/, "LangChain"],
 ];
 
 /** The vendor behind a model id, e.g. "claude-opus-5-5", "openai/gpt-5", "gemini-decision-1"; null if unknown. */

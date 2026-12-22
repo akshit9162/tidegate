@@ -11,7 +11,7 @@ import { createInterface } from "node:readline";
 import { distance, parseConfig, parseScenarios, scenarioFile } from "../worker/src/config.js";
 import { ENTRY } from "../worker/src/checks.js";
 import { ask, generate } from "./scenarios.mjs";
-import { judgeRun, runState } from "./judge.mjs";
+import { judgeRun } from "./judge.mjs";
 import { compareQuestion, compareState, pairWinner, suggestChecks } from "../worker/src/evals.js";
 
 const DEFAULT_API = "http://localhost:8787";
@@ -521,7 +521,7 @@ async function runTask(task, token, say, isolate = "none") {
     if (task.judge.missing_key) judge = { error: `secret ${task.judge.missing_key} is not set (tidegate secret set ${task.judge.missing_key})` };
     else {
       try {
-        judge = await judgeRun(task.judge, task.judge.key, runState(task.input ?? null, output));
+        judge = await judgeRun(task.judge, task.judge.key, { input: task.input ?? null, output });
       } catch (e) {
         judge = { error: e.message.slice(0, 300) };
       }

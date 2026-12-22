@@ -2,17 +2,35 @@
 // and output), and each answer becomes an eval named judge.<question>. Providers:
 //   jev     TypeSafe's System One API         POST {state, model, questions}        Authorization: Bearer
 //   gemini  Google's Decisions API            POST {model, input, questions}        x-goog-api-key
+//   openrouter  OpenRouter's Decisions API (LangChain raven-1)  POST {model, state, questions}  Authorization: Bearer
+//           state is a conversation, so a run goes as the task (user) and what the agent returned (assistant)
 //   openai  any OpenAI-compatible server (vLLM, Ollama, Together, Groq, OpenAI): one call per question
 //           asking for a single letter, with probabilities read from the token logprobs
 // Questions use TypeSafe's and Google's shared shape (noul / choice / score with instructions and criteria),
 // so jev and gemini receive them unchanged.
 
-const ENDPOINTS = { jev: "https://api.typesafe.ai/v1/systemone", gemini: "https://generativelanguage.googleapis.com/v1beta/decisions" };
+const ENDPOINTS = { jev: "https://api.typesafe.ai/v1/systemone", gemini: "https://generativelanguage.googleapis.com/v1beta/decisions",
+  openrouter: "https://openrouter.ai/api/v1/decisions" };
 const MAX_STATE = 100_000;
 
 export function runState(input, output) {
   const text = JSON.stringify({ input, output }, null, 1);
   return text.length > MAX_STATE ? `${text.slice(0, MAX_STATE)}\n[truncated]` : text;
+}
+
+const text = (x) => (typeof x === "string" ? x : JSON.stringify(x, null, 1)).slice(0, MAX_STATE);
+
+/**
+ * A run as a conversation, for judges that read trajectories: the task, then the agent's output. An
+ * output that is already a chat transcript (a list of messages with roles) goes through as it is.
+ * A string is something Tidegate wrote for the judge, such as the side-by-side comparison.
+ */
+export function trajectory(run) {
+  if (typeof run === "string") return [{ role: "user", content: text(run) }];
+  const task = { role: "user", content: text(run.input ?? "") };
+  const out = run.output;
+  if (Array.isArray(out) && out.length && out.every((m) => m && typeof m.role === "string")) return [task, ...out];
+  return [task, { role: "assistant", content: text(out ?? "") }];
 }
 
 const wire = (q) => ({ type: q.type, instructions: q.instructions, ...(q.criteria ? { criteria: q.criteria } : {}) });
@@ -28,7 +46,12 @@ export function grade(q, a) {
     const good = q.pass.reduce((s, o) => s + (a.probabilities?.[o] ?? (a.choice === o ? 1 : 0)), 0);
     return { good: round(good), pass: good >= q.threshold };
   }
-  return { good: a.score, pass: q.min == null ? null : a.score >= q.min };
+  if (q.min == null) return { good: a.score, pass: null };
+  // The score is an expected level, so a sure top answer reads 1.97 on a 0-2 scale. Pass on where the
+  // probability sits: at least half of it at "min" or above, or the nearest level without probabilities.
+  const probs = Object.entries(a.probabilities ?? {});
+  const atLeast = probs.reduce((s, [k, p]) => s + (Number(k) >= q.min ? p : 0), 0);
+  return { good: a.score, pass: probs.length ? atLeast >= 0.5 : Math.round(a.score) >= q.min };
 }
 
 const round = (x) => Math.round(x * 1000) / 1000;
@@ -90,9 +113,10 @@ async function askOpenAI(judge, key, state, fetchFn) {
 
 // ---- hosted decision models ----
 
-async function askDecisionApi(judge, key, state, fetchFn) {
+async function askDecisionApi(judge, key, run, fetchFn) {
   const questions = Object.fromEntries(Object.entries(judge.questions).map(([n, q]) => [n, wire(q)]));
   const gemini = judge.provider === "gemini";
+  const state = judge.provider === "openrouter" ? trajectory(run) : typeof run === "string" ? run : runState(run.input, run.output);
   const res = await fetchFn(judge.url ?? ENDPOINTS[judge.provider], {
     method: "POST",
     headers: { "content-type": "application/json", ...(key ? (gemini ? { "x-goog-api-key": key } : { authorization: `Bearer ${key}` }) : {}) },
@@ -105,12 +129,15 @@ async function askDecisionApi(judge, key, state, fetchFn) {
 }
 
 /**
- * Ask the judge about one run. Returns { provider, model, ms, usage, results: {question: {answer, good, pass}} }.
+ * Ask the judge about one run, given as {input, output} or as text Tidegate wrote for the judge.
+ * Returns { provider, model, ms, usage, results: {question: {answer, good, pass}} }.
  * Throws on a provider error; the caller records it, and the run is flagged for a person.
  */
-export async function judgeRun(judge, key, state, fetchFn = fetch) {
+export async function judgeRun(judge, key, run, fetchFn = fetch) {
   const started = Date.now();
-  const { answers, usage, model } = judge.provider === "openai" ? await askOpenAI(judge, key, state, fetchFn) : await askDecisionApi(judge, key, state, fetchFn);
+  const { answers, usage, model } = judge.provider === "openai"
+    ? await askOpenAI(judge, key, typeof run === "string" ? run : runState(run.input, run.output), fetchFn)
+    : await askDecisionApi(judge, key, run, fetchFn);
   const results = {};
   for (const [name, q] of Object.entries(judge.questions)) {
     const a = answers[name];

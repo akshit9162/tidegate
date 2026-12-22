@@ -261,10 +261,15 @@ probabilities, not prose. The runner asks it after the run, with an API key the 
 ```
 - **Questions** use the shape TypeSafe and Google share: `noul` (yes/no), `choice` (options with
   descriptions) and `score` (ordered levels). `pass` says which answer is good; a question without one
-  is recorded but not graded.
+  is recorded but not graded. A score passes when at least half its probability sits at `min` or above
+  (the reported score is the expected level, so a sure top answer reads 1.97 of 2); a judge that returns
+  no probabilities is rounded to the nearest level.
 - **Providers.** `jev` (TypeSafe, `POST api.typesafe.ai/v1/systemone`, `{state, model, questions}`,
   model `jev-latest`), `gemini` (Google, `POST generativelanguage.googleapis.com/v1beta/decisions`,
-  `{model, input, questions}`, model `gemini-decision-1`), and `openai`: any OpenAI-compatible server with
+  `{model, input, questions}`, model `gemini-decision-1`), `openrouter` (OpenRouter's Decisions API,
+  `POST openrouter.ai/api/v1/decisions`, model `langchain/raven-1`, which reads trajectories: the run
+  goes as a conversation, the task as the user turn and the output as the assistant turn, or the output
+  itself when it is already a chat transcript), and `openai`: any OpenAI-compatible server with
   a `url`, which is how open-weight models run (vLLM, Ollama, Together, Groq). For those Tidegate asks for
   one letter per question and reads the probabilities from the token logprobs.
 - **What the answers do.** Each graded answer becomes an eval named `judge.<question>`, so a failed one
@@ -275,6 +280,9 @@ probabilities, not prose. The runner asks it after the run, with an API key the 
   once it is high over enough runs.
 
 Provider landscape, November 2026 (prices from aggregators; verify before use):
+- **Trajectory judges:** LangChain raven-1 on OpenRouter (Decisions API; free until 2027-01-01, typed
+  answers with quoted evidence, up to 5M tokens of trajectory). Tested 2026-12-22: it caught a skipped
+  test passed off as a fix (0.01) and passed a real fix (0.99).
 - **Hosted decision models:** TypeSafe Jev (about $0.04 per million input tokens, output free;
   `POST api.typesafe.ai/v1/systemone`), Google Gemini Decision 1 (Decisions API, about $0.10 per
   million input, launched 2026-11-11, multimodal). Microsoft and OpenAI have announced their own.
