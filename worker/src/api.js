@@ -121,8 +121,12 @@ const TYPES = { pdf: "application/pdf", txt: "text/plain; charset=utf-8", md: "t
 
 async function runs(env, request, name) {
   await owner(env, request, name);
-  const limit = Math.min(Number(new URL(request.url).searchParams.get("limit") ?? 50), 200);
-  const rows = (await env.DB.prepare(`SELECT ${RUN_COLS} FROM runs WHERE project = ? ORDER BY queued_at DESC, id DESC LIMIT ?`).bind(name, limit).all()).results.map(listRun);
+  const q = new URL(request.url).searchParams;
+  const limit = Math.min(Number(q.get("limit") ?? 50), 200);
+  // ?agent= narrows to one agent, so a watcher can ask when an agent last ran however busy the others are.
+  const agent = q.get("agent");
+  const rows = (await env.DB.prepare(`SELECT ${RUN_COLS} FROM runs WHERE project = ?${agent ? " AND agent = ?" : ""} ORDER BY queued_at DESC, id DESC LIMIT ?`)
+    .bind(...(agent ? [name, agent, limit] : [name, limit])).all()).results.map(listRun);
   // The same error line across runs is a pattern worth fixing, not noise in one run.
   const counts = new Map();
   for (const r of rows.filter((r) => r.ended_at).slice(0, 20)) {
