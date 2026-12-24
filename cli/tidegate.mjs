@@ -298,9 +298,21 @@ async function materialize(work, files, token) {
   });
 }
 
-function sh(cmd, { cwd, env, timeoutSec, onOutput }) {
+// Process groups that sh() started and that are still running. They are detached, so they outlive
+// this process unless it kills them: a restarted `tidegate dev` left a run's tsc going for over an hour.
+const running = new Set();
+process.on("exit", () => {
+  for (const pid of running) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {}
+  }
+});
+
+export function sh(cmd, { cwd, env, timeoutSec, onOutput }) {
   return new Promise((resolve) => {
     const child = spawn("sh", ["-c", cmd], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    running.add(child.pid);
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -311,6 +323,7 @@ function sh(cmd, { cwd, env, timeoutSec, onOutput }) {
     child.stdout.on("data", onOutput);
     child.stderr.on("data", onOutput);
     child.on("close", (code) => {
+      running.delete(child.pid);
       clearTimeout(timer);
       resolve({ code, timedOut });
     });
