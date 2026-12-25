@@ -85,11 +85,15 @@ export async function schedule(env) {
   return queued;
 }
 
+// The next run a runner takes: gate work first (checks, replays of the new version, comparisons), so a
+// deploy never waits behind agent runs on a serial runner; then the oldest. Binds: started, heartbeat, now.
+export const CLAIM_NEXT =
+  "UPDATE runs SET status = 'running', started_at = ?, heartbeat_at = ? WHERE id = (SELECT id FROM runs WHERE status = 'queued' AND queued_at <= ? " +
+  "ORDER BY CASE WHEN kind IN ('check', 'compare') OR trigger = 'replay' THEN 0 ELSE 1 END, queued_at, id LIMIT 1) AND status = 'queued' RETURNING *";
+
 async function claim(env) {
   const t = now();
-  const run = await env.DB.prepare(
-    "UPDATE runs SET status = 'running', started_at = ?, heartbeat_at = ? WHERE id = (SELECT id FROM runs WHERE status = 'queued' AND queued_at <= ? ORDER BY queued_at, id LIMIT 1) AND status = 'queued' RETURNING *",
-  ).bind(t, t, t).first();
+  const run = await env.DB.prepare(CLAIM_NEXT).bind(t, t, t).first();
   if (!run) return json({ run: null });
   const { config } = await versionMeta(env, run.version);
   const files = Object.fromEntries(await versionFiles(env, run.version));
