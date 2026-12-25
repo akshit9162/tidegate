@@ -715,12 +715,12 @@ const USAGE = `tidegate <command>
   deploy [folder] [--name NAME] [--no-promote] [--replay AGENT[:N]]
                                                  upload a folder; it goes live when its checks pass. --replay reruns
                                                  AGENT's last N (10) inputs on it once ready; use with --no-promote
-  invoke AGENT [JSON] [--wait SECONDS]           run an agent with this input and print its output
-  status [--name NAME]                           live version, agents, versions, secrets
+  invoke AGENT [JSON] [--wait SECONDS] [--json]  run an agent with this input and print its output
+  status [--name NAME] [--json]                  live version, agents, versions, secrets
   rollback [VERSION]                             point production at an earlier version
   secret set NAME | secret rm NAME               a secret for agents (value is read hidden, or from stdin)
-  runs                                           recent runs and repeated problems
-  reviews                                        runs waiting for your review, with their output and files
+  runs [--json]                                  recent runs and repeated problems
+  reviews [--json]                               runs waiting for your review, with their output and files
   approve RUN [--note TEXT]                      approve a run; its "then" agent runs with the output and files
   correct RUN (--output JSON | --file PATH)      replace the run's output with yours: kept as an example, then "then" runs with it
   revise RUN --note TEXT                         rerun the agent with your note and its previous output
@@ -750,7 +750,7 @@ Environment: TIDEGATE_API (default http://localhost:8787), TIDEGATE_TOKEN, RUNNE
 
 const COMMANDS = ["deploy", "status", "trace", "rollback", "secret", "invoke", "runs", "reviews", "approve", "correct", "revise", "reject",
   "scorecard", "replay", "promote", "files", "logs", "dashboard", "dev", "runner", "mcp", "outcome", "pin", "unpin", "suggest-evals", "scenarios"];
-const FLAGS = ["--name", "--no-promote", "--replay", "--wait", "--file", "--isolate", "--last", "--note", "--out", "--output", "--port", "--once", "--count", "--model", "--url"];
+const FLAGS = ["--name", "--no-promote", "--replay", "--wait", "--file", "--isolate", "--last", "--note", "--out", "--output", "--port", "--once", "--count", "--model", "--url", "--json"];
 
 async function main(argv) {
   const [cmd, ...rest] = argv;
@@ -770,6 +770,8 @@ async function main(argv) {
   const bad = rest.find((a) => a.startsWith("--") && !FLAGS.includes(a));
   if (bad) throw new CliError("TG_USAGE", `unknown option ${bad} for tidegate ${cmd}\nRun tidegate --help for the options.`, 2);
   const name = flag("--name");
+  const json = has("--json"); // status, runs, reviews, invoke: print the API object for scripts and agents
+  const printJson = (x) => console.log(JSON.stringify(x, null, 1));
   const here = async () => projectName(".", name);
   switch (cmd) {
     case "deploy": {
@@ -783,6 +785,7 @@ async function main(argv) {
     case "status": {
       const p = await here();
       const s = await call("GET", `/api/projects/${p}`, { token: await tokenFor(p) });
+      if (json) return printJson(s);
       console.log(`${s.name}  ${s.url}\nlive: ${s.production ?? "none"}   secrets: ${s.secrets.join(", ") || "none"}`);
       for (const a of s.agents) console.log(`agent ${a.name}: ${a.run}${a.every ? `, every ${a.every / 60}m` : ""}${a.http ? `, POST ${s.url}/${a.name}${a.public ? " (public)" : ""}` : ""}`);
       if (s.agents.some((a) => a.on?.github)) console.log(`github_webhook_url: ${s.github_webhook_url}`);
@@ -834,16 +837,22 @@ async function main(argv) {
         }
       }
       const r = await invokeAgent(p, rest[0], input, wait);
+      if (r.status === "failed" || r.status === "timeout") process.exitCode = 1;
+      if (json) return printJson(r);
       if (["queued", "running"].includes(r.status)) console.log(`Run ${r.run} is ${r.status}. Check it with: curl ${r.status_url}`);
       else console.log(JSON.stringify(r.status === "ok" ? r.output : { status: r.status, problems: r.problems, run: r.run }, null, 1));
-      if (r.status === "failed" || r.status === "timeout") process.exitCode = 1;
       return;
     }
-    case "runs":
-      return showRuns(await here());
+    case "runs": {
+      const p = await here();
+      if (json) return printJson(await call("GET", `/api/projects/${p}/runs?limit=20`, { token: await tokenFor(p) }));
+      return showRuns(p);
+    }
     case "reviews": {
       const p = await here();
-      const { reviews } = await call("GET", `/api/projects/${p}/reviews`, { token: await tokenFor(p) });
+      const all = await call("GET", `/api/projects/${p}/reviews`, { token: await tokenFor(p) });
+      if (json) return printJson(all);
+      const { reviews } = all;
       if (!reviews.length) console.log("Nothing is waiting for review.");
       for (const r of reviews) {
         const o = r.output ?? {};
@@ -963,7 +972,9 @@ async function main(argv) {
 
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("/tidegate")) {
   main(process.argv.slice(2)).catch((e) => {
-    console.error(e instanceof CliError ? `tidegate: ${e.slug}: ${e.message}` : e.stack);
+    const json = process.argv.includes("--json");
+    if (json) console.error(JSON.stringify({ error: { code: e instanceof CliError ? e.slug : "TG_INTERNAL", message: e.message } }));
+    else console.error(e instanceof CliError ? `tidegate: ${e.slug}: ${e.message}` : e.stack);
     process.exit(e instanceof CliError ? e.code : 1);
   });
 }

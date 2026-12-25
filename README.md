@@ -143,6 +143,8 @@ Without an API key the example answers from a template. To use a model: `tidegat
 | `tidegate runner [--isolate docker]` | Run agents, each in its own container |
 | `tidegate mcp` | Deploy, invoke, status and runs as MCP tools |
 
+`status`, `runs`, `reviews` and `invoke` take `--json` for scripts and coding agents.
+
 ## Docs
 
 | | |

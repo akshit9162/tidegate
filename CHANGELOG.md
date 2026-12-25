@@ -5,6 +5,11 @@ version may change the tidegate.json format, and the entry says how to update.
 
 ## Unreleased
 
+Added:
+- `--json` on `status`, `runs`, `reviews` and `invoke` prints the API's object as one JSON value, for
+  scripts and coding agents. With `--json`, an error goes to stderr as
+  `{"error": {"code": "TG_...", "message": "..."}}`, with the same code and exit status as the text form.
+
 Added (evals for agents with no measurable outcome; guide in [docs/evals.md](docs/evals.md)):
 - `"expect"` per agent: rules Tidegate checks on every output (`max_length`, `min_length`, `one_of`,
   `matches`, `not_matches`, `required`), as `expect.<name>` evals that flag runs and count in the gate.
