@@ -9,6 +9,8 @@ Added:
 - `--json` on `status`, `runs`, `reviews` and `invoke` prints the API's object as one JSON value, for
   scripts and coding agents. With `--json`, an error goes to stderr as
   `{"error": {"code": "TG_...", "message": "..."}}`, with the same code and exit status as the text form.
+- `examples/support-reply`: after sending, `send` asks to run again in a day (`follow_up`) and reports whether
+  the customer wrote back as the send run's `outcome`, with tests.
 
 Added (evals for agents with no measurable outcome; guide in [docs/evals.md](docs/evals.md)):
 - `"expect"` per agent: rules Tidegate checks on every output (`max_length`, `min_length`, `one_of`,
