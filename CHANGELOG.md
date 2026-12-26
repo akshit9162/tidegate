@@ -6,6 +6,8 @@ version may change the tidegate.json format, and the entry says how to update.
 ## Unreleased
 
 Added:
+- `examples/release-notes`: a Node agent (`node notes.mjs`, no dependencies) with a gate and an eval that
+  fails when the model invents an issue number.
 - `tidegate init [python|node]` writes a starter project that deploys as written: one agent, an eval it
   reports, a test that `checks` runs, and a README. It refuses to write over existing files.
 - `--json` on `status`, `runs`, `reviews` and `invoke` prints the API's object as one JSON value, for

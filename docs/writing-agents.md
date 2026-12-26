@@ -42,5 +42,6 @@
 | [`examples/support-reply`](../examples/support-reply) | Everything above |
 | [`examples/review-reply`](../examples/review-reply) | Drafts replies to review comments from a GitHub webhook and posts the ones you approve |
 | [`examples/ticket-triage`](../examples/ticket-triage) | State and schedules |
+| [`examples/release-notes`](../examples/release-notes) | A Node agent with no framework: calls a model through `ANTHROPIC_BASE_URL`, falls back to a template without a key, reports an eval, and is gated |
 
 The full design, including the judge and the gate, is in [SPEC.md](../SPEC.md).

@@ -1,0 +1,8 @@
+{
+  "agents": [
+    { "name": "notes", "run": "node notes.mjs", "description": "Write release notes from a list of commit messages.",
+      "secrets": ["ANTHROPIC_API_KEY"] }
+  ],
+  "gate": { "replay": 10, "agents": ["notes"] },
+  "checks": ["node --test test/notes.test.mjs"]
+}
