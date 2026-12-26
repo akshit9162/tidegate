@@ -6,6 +6,8 @@ version may change the tidegate.json format, and the entry says how to update.
 ## Unreleased
 
 Added:
+- `tidegate init [python|node]` writes a starter project that deploys as written: one agent, an eval it
+  reports, a test that `checks` runs, and a README. It refuses to write over existing files.
 - `--json` on `status`, `runs`, `reviews` and `invoke` prints the API's object as one JSON value, for
   scripts and coding agents. With `--json`, an error goes to stderr as
   `{"error": {"code": "TG_...", "message": "..."}}`, with the same code and exit status as the text form.

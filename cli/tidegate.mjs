@@ -12,6 +12,7 @@ import { distance, parseConfig, parseScenarios, scenarioFile } from "../worker/s
 import { ENTRY } from "../worker/src/checks.js";
 import { ask, generate } from "./scenarios.mjs";
 import { judgeRun } from "./judge.mjs";
+import { init } from "./init.mjs";
 import { compareQuestion, compareState, pairWinner, suggestChecks } from "../worker/src/evals.js";
 
 const DEFAULT_API = "http://localhost:8787";
@@ -712,6 +713,7 @@ async function scenarios(agentName, { count, model, url }) {
 
 const USAGE = `tidegate <command>
 
+  init [python|node]                             write a starter agent here that deploys as written
   deploy [folder] [--name NAME] [--no-promote] [--replay AGENT[:N]]
                                                  upload a folder; it goes live when its checks pass. --replay reruns
                                                  AGENT's last N (10) inputs on it once ready; use with --no-promote
@@ -748,7 +750,7 @@ Git: git remote add tidegate tidegate::PROJECT, then git push tidegate main depl
 
 Environment: TIDEGATE_API (default http://localhost:8787), TIDEGATE_TOKEN, RUNNER_TOKEN.`;
 
-const COMMANDS = ["deploy", "status", "trace", "rollback", "secret", "invoke", "runs", "reviews", "approve", "correct", "revise", "reject",
+const COMMANDS = ["init", "deploy", "status", "trace", "rollback", "secret", "invoke", "runs", "reviews", "approve", "correct", "revise", "reject",
   "scorecard", "replay", "promote", "files", "logs", "dashboard", "dev", "runner", "mcp", "outcome", "pin", "unpin", "suggest-evals", "scenarios"];
 const FLAGS = ["--name", "--no-promote", "--replay", "--wait", "--file", "--isolate", "--last", "--note", "--out", "--output", "--port", "--once", "--count", "--model", "--url", "--json"];
 
@@ -774,6 +776,17 @@ async function main(argv) {
   const printJson = (x) => console.log(JSON.stringify(x, null, 1));
   const here = async () => projectName(".", name);
   switch (cmd) {
+    case "init": {
+      let written;
+      try {
+        written = await init(".", rest[0] ?? "python");
+      } catch (e) {
+        if (e.slug) throw new CliError(e.slug, e.message, 2);
+        throw e;
+      }
+      console.log(`Wrote ${written.join(", ")}.\nTry it: tidegate deploy`);
+      return;
+    }
     case "deploy": {
       const promote = !has("--no-promote");
       const rp = flag("--replay");

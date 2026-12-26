@@ -134,6 +134,7 @@ Without an API key the example answers from a template. To use a model: `tidegat
 
 | Command | What it does |
 |---|---|
+| `tidegate init [python\|node]` | Write a starter agent that deploys as written |
 | `tidegate deploy [--no-promote] [--replay AGENT]` | Upload; live when checks and the gate pass |
 | `tidegate invoke AGENT [JSON]` | Run an agent and print its output |
 | `tidegate reviews` / `approve` / `correct` / `revise` / `reject RUN` | Work the review queue |
