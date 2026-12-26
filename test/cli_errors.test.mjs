@@ -27,3 +27,9 @@ test("a command missing its argument is TG_USAGE", () => {
   assert.equal(r.status, 2);
   assert.match(r.stderr, /^tidegate: TG_USAGE: /);
 });
+
+test("--json on a command that has no JSON output is a usage error, not ignored", () => {
+  const r = cli(["rollback", "--json"]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /TG_USAGE/);
+});

@@ -60,3 +60,19 @@ test("invoke --json prints the whole run result and keeps the failure exit statu
   assert.equal(r.status, 1);
   assert.deepEqual(JSON.parse(r.stdout), ROUTES["/p/p/triage?wait=30"]);
 });
+
+test("the MCP runs tool answers in the tool result and writes nothing else to stdout", async (t) => {
+  const url = await api(t);
+  const { spawn } = await import("node:child_process");
+  const child = spawn(process.execPath, ["cli/tidegate.mjs", "mcp"], { env: { ...process.env, TIDEGATE_TOKEN: "t", TIDEGATE_API: url } });
+  t.after(() => child.kill());
+  let out = "";
+  child.stdout.on("data", (d) => (out += d));
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "runs", arguments: { name: "p" } } })}\n`);
+  for (let i = 0; i < 100 && !out.includes("\n"); i++) await new Promise((r) => setTimeout(r, 50));
+  const lines = out.trim().split("\n");
+  assert.equal(lines.length, 1, out);
+  const reply = JSON.parse(lines[0]);
+  assert.equal(reply.id, 1);
+  assert.match(reply.result.content[0].text, /^r1 /);
+});

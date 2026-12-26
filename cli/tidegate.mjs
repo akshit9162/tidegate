@@ -232,8 +232,10 @@ async function readSecret(name) {
 
 const ago = (t, now) => (!t ? "" : now - t < 90 ? `${now - t}s ago` : now - t < 5400 ? `${Math.round((now - t) / 60)}m ago` : `${Math.round((now - t) / 3600)}h ago`);
 
-async function showRuns(project, log = console.log) {
-  const { runs, patterns, now } = await call("GET", `/api/projects/${project}/runs?limit=20`, { token: await tokenFor(project) });
+async function showRuns(project, { json = false, log = console.log } = {}) {
+  const res = await call("GET", `/api/projects/${project}/runs?limit=20`, { token: await tokenFor(project) });
+  if (json) return log(JSON.stringify(res, null, 1));
+  const { runs, patterns, now } = res;
   if (!runs.length) log("No runs yet.");
   for (const r of runs) {
     const time = r.started_at ? `${Math.round(((r.ended_at ?? now) - r.started_at) / 6) / 10}m` : "";
@@ -669,7 +671,7 @@ async function mcp() {
         if (msg.params.name === "deploy") await deploy(a.folder, { name: a.name, log });
         else if (msg.params.name === "invoke") lines.push(JSON.stringify(await invokeAgent(a.name, a.agent, a.input), null, 1));
         else if (msg.params.name === "status") lines.push(JSON.stringify(await call("GET", `/api/projects/${a.name}`, { token: await tokenFor(a.name) }), null, 1));
-        else if (msg.params.name === "runs") await showRuns(a.name, log);
+        else if (msg.params.name === "runs") await showRuns(a.name, { log });
         else throw new CliError("TG_UNKNOWN_TOOL", `unknown tool ${msg.params.name}`);
         reply({ content: [{ type: "text", text: lines.join("\n") }] });
       } catch (e) {
@@ -773,6 +775,7 @@ async function main(argv) {
   if (bad) throw new CliError("TG_USAGE", `unknown option ${bad} for tidegate ${cmd}\nRun tidegate --help for the options.`, 2);
   const name = flag("--name");
   const json = has("--json"); // status, runs, reviews, invoke: print the API object for scripts and agents
+  if (json && !["status", "runs", "reviews", "invoke"].includes(cmd)) throw new CliError("TG_USAGE", `tidegate ${cmd} has no --json output; status, runs, reviews and invoke do`, 2);
   const printJson = (x) => console.log(JSON.stringify(x, null, 1));
   const here = async () => projectName(".", name);
   switch (cmd) {
@@ -856,11 +859,8 @@ async function main(argv) {
       else console.log(JSON.stringify(r.status === "ok" ? r.output : { status: r.status, problems: r.problems, run: r.run }, null, 1));
       return;
     }
-    case "runs": {
-      const p = await here();
-      if (json) return printJson(await call("GET", `/api/projects/${p}/runs?limit=20`, { token: await tokenFor(p) }));
-      return showRuns(p);
-    }
+    case "runs":
+      return showRuns(await here(), { json });
     case "reviews": {
       const p = await here();
       const all = await call("GET", `/api/projects/${p}/reviews`, { token: await tokenFor(p) });
