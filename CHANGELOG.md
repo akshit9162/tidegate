@@ -43,6 +43,8 @@ Added (gating from day one; guide in [docs/evals.md](docs/evals.md#scenarios-tid
   times each tool was called and with what. Live runs are unchanged.
 
 Fixed:
+- The README quick start now supplies three inputs so the gate can check the worse reply. With two,
+  it stopped at the minimum input count. A Linux CI job covers the block and recovery.
 - The gate no longer blocks a version over an eval that only some paths report. An eval the live
   version reports and the candidate does not is still worse when its name is gone from the candidate's
   files; when the files still name it, no replay reached it, and the verdict lists it as "not compared".

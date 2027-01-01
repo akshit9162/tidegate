@@ -11,7 +11,7 @@ does no worse.
 
 ```text
 $ tidegate deploy
-Blocked: worse than the live version on 2 real inputs. The live version stays.
+Blocked: worse than the live version on 3 real inputs. The live version stays.
   reply: short 100% (live 100%), no_promises 0% (live 100%)
     worse: eval no_promises passes 0% vs 100% live
   Ship it anyway: tidegate promote <version>
@@ -115,15 +115,16 @@ git clone https://github.com/akshit9162/tidegate && cd tidegate/examples/support
 tidegate dev                   # leave it running
 ```
 
-In a second terminal, in the same folder:
+In a second terminal, in the same folder, give the gate its default minimum of three inputs:
 
 ```sh
 tidegate deploy                # live at http://localhost:8787/p/support-reply
 tidegate invoke reply '{"email": "Where is my order?"}'
 tidegate invoke reply '{"email": "My parcel is late"}'
+tidegate invoke reply '{"email": "Can I change the delivery address?"}'
 
 sed -i.bak 's/get back to you shortly/guarantee a fix by tomorrow/' reply.py
-tidegate deploy                # Blocked: worse than the live version on 2 real inputs
+tidegate deploy                # Blocked: worse than the live version on 3 real inputs
 mv reply.py.bak reply.py
 tidegate deploy                # Gate passed: the original goes live again
 ```
