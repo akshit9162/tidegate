@@ -33,17 +33,33 @@ tidegate deploy | tee "$scratch/initial"
 grep -q '^Live:' "$scratch/initial"
 tidegate invoke reply '{"email": "Where is my order?"}'
 tidegate invoke reply '{"email": "My parcel is late"}'
-tidegate invoke reply '{"email": "Can I change the delivery address?"}'
 
-sed -i.bak 's/get back to you shortly/guarantee a fix by tomorrow/' reply.py
-status=0
-tidegate deploy >"$scratch/blocked" 2>&1 || status=$?
-cat "$scratch/blocked"
-# Missing inputs and failed checks can also exit 1.
-test "$status" -eq 1
-grep -Fq 'Blocked: worse than the live version on 3 real inputs.' "$scratch/blocked"
+deploy_refused() {
+  local status=0
+  tidegate deploy >"$scratch/result" 2>&1 || status=$?
+  cat "$scratch/result"
+  test "$status" -eq 1
+}
 
-mv reply.py.bak reply.py
-tidegate deploy | tee "$scratch/restored"
-grep -Fq 'Gate passed: no worse than the live version on 3 real inputs.' "$scratch/restored"
-grep -q '^Live:' "$scratch/restored"
+# Start with the two emails in the README. Exit 1 alone could mean
+# either insufficient data or a regression. Only the latter proves the gate.
+for count in 2 3; do
+  sed -i.bak 's/get back to you shortly/guarantee a fix by tomorrow/' reply.py
+  deploy_refused
+  mv reply.py.bak reply.py
+
+  if [[ "$count" == 2 ]] && grep -Fq 'the gate needs 3 per agent and reply has 2.' "$scratch/result"; then
+    # The restored version also lacks data. Add one CI-only input to the
+    # still-live original, then repeat the comparison without changing config.
+    deploy_refused
+    grep -Fq 'the gate needs 3 per agent and reply has 2.' "$scratch/result"
+    tidegate invoke reply '{"email": "Can I change the delivery address?"}'
+    continue
+  fi
+
+  grep -Fq "Blocked: worse than the live version on $count real inputs." "$scratch/result"
+  tidegate deploy | tee "$scratch/restored"
+  grep -Fq "Gate passed: no worse than the live version on $count real inputs." "$scratch/restored"
+  grep -q '^Live:' "$scratch/restored"
+  break
+done
