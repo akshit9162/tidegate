@@ -10,3 +10,21 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm test
+
+  quick-start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: python3 --version
+      - run: npm ci
+      - run: bash test/quick-start.sh
